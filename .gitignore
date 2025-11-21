@@ -1,0 +1,23 @@
+# python environments
+snomedenv/
+.venv/
+venv/
+env/
+
+# python cache
+__pycache__/
+*.pyc
+
+# data folders
+research/data/
+data/
+datasets/
+
+# notebooks checkpoints
+.ipynb_checkpoints/
+
+# vscode
+.vscode/
+
+# system
+.python-version
