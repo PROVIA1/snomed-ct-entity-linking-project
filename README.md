@@ -37,7 +37,5 @@ Access requires:
 - A PhysioNet account  
 - Completion of required data-use certifications
 
-Once approved, download the annotated clinical notes and related files. 
-
 
 
