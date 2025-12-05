@@ -25,6 +25,9 @@ Steps:
 2. Log into the MLDS (Member Licensing and Distribution Service).
 3. Download the SNOMED CT International Edition in RF2 format.
 
+Once you have obtained the SNOMED CT RF2 files, you can construct a graph representation of the terminology using the `snomed_graph` library:
+
+https://github.com/VerataiLtd/snomed_graph/tree/main/snomed_graph
 
 ---
 
