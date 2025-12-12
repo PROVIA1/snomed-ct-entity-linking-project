@@ -458,19 +458,4 @@ if __name__ == '__main__':
     print(f"Metrics saved to {metrics_file}")
 
 
-    # python research/scripts/mention_detection/finetuning-gpt-4/evaluate_finetuned_model.py   
-    # --model ft:gpt-4o-mini-2024-07-18:chris-hokamp-personal:clinical-ner:CkUVbEQW   
-    # --notes research/data/mimic-iv_notes_training_set.csv   
-    # --annotations research/data/train_annotations.csv   
-    # --val-ids research/data/finetune_data/val_note_ids.txt   
-    # --output research/results/finetuned/val_predictions_metrics-chunk-500.csv   
-    # --chunk-size 500
-
-    # python research/scripts/mention_detection/finetuning-gpt-4/evaluate_finetuned_model.py \  
-    # --model ft:gpt-4o-mini-2024-07-18:chris-hokamp-personal:clinical-ner:Ckr9jcmZ \   
-    # --notes research/data/mimic-iv_notes_training_set.csv \   
-    # --annotations research/data/train_annotations.csv \  
-    # --val-ids research/data/finetune_data/val_note_ids.txt \  
-    # --output research/results/finetuned/val_predictions_json-chunk-3000.csv \ 
-    # --chunk-size 3000 \
-    # --format json
+  

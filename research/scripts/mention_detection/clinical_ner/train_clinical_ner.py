@@ -80,12 +80,11 @@ class NERDataProcessor:
     def load_data(self, notes_path: str, annotations_path: str) -> pd.DataFrame:
         """
         Load notes and annotations
-        CRITICAL: Force note_id to string for consistency (simpler + safer)
         """
         notes = pd.read_csv(notes_path)
         annotations = pd.read_csv(annotations_path)
         
-        # Force note_id to string everywhere (avoids type mismatches)
+       
         notes['note_id'] = notes['note_id'].astype(str)
         annotations['note_id'] = annotations['note_id'].astype(str)
         
@@ -629,5 +628,4 @@ def main():
 if __name__ == "__main__":
     main()
 
-    #usage
-    #python research/scripts/mention_detection/clinical_ner/train_clinical_ner.py
+   

@@ -264,5 +264,4 @@ if __name__ == '__main__':
     print(f"\nCreated {len(train)} training, {len(val)} validation examples")
     print(f"Saved to {args.output_dir}/")
 
-    #usage
-    # python research/scripts/mention_detection/finetuning/prepare_finetune_dataset.py     --notes research/data/mimic-iv_notes_training_set.csv     --annotations research/data/train_annotations.csv     --output-dir research/data/finetune_data     --format inline
+    

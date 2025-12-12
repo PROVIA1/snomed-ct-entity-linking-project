@@ -227,9 +227,4 @@ if __name__ == '__main__':
         )
         monitor_job(client, job_id)
 
-        # usage
-    #   python research/scripts/mention_detection/finetuning/finetune_openai.py run \
-    # --train research/data/finetune_data/train_inline.jsonl \
-    # --val   research/data/finetune_data/val_inline.jsonl \
-    # --model gpt-4o-mini-2024-07-18 \
-    # --n-epochs 3
+  
