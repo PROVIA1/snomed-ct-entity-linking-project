@@ -86,7 +86,8 @@ pip install -r requirements.txt
 ### 3) Project structure overview
 
 The repository is organized as follows:
-bash ```
+
+```bash
 snomed-ct-entity-linking-project/
 ├── requirements.txt
 ├── README.md
