@@ -55,12 +55,12 @@ This section shows how to reproduce the current project setup: load data, build 
   - SNOMED CT International Edition (RF2)
   - PhysioNet SNOMED CT Entity Linking Challenge dataset (v1.1.0)
 
-#### environment
+#### Environment
 
 The experiments in this repository were run on:
 
 - Ubuntu 24.04 LTS
-- NVIDIA GeForce RTX 4090 (CUDA 12.2)
+- NVIDIA GeForce RTX 4090 (CUDA 12.2, 16 GB VRAM)
 
 
 ### 1) Clone the repository
@@ -80,8 +80,19 @@ git checkout feature/mention-detection
 
 Install the required Python dependencies for this project.
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
+
+#### PyTorch installation (recommended)
+
+Install PyTorch separately depending on your setup.
+
+CPU-only:
+
+```bash
+pip install torch torchvision torchaudio
+```
+
 
 ### 3) Project structure overview
 
@@ -123,7 +134,7 @@ snomed-ct-entity-linking-project/
 
 ### 4) Run the pipeline
 
-#### LOad data
+#### Load data
 
 To verify that the clinical notes and annotation files can be loaded correctly:
 
@@ -143,6 +154,12 @@ serialized version.
 
 This step is required only once and may take several minutes.
 
+- **RF2 extraction:** The SNOMED CT RF2 download must be **unzipped/extracted**.  
+  Place the extracted folder at:
+
+  `research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z/`
+
+
 ```bash
 python research/scripts/load_snomed_graph.py
 ```
@@ -159,7 +176,7 @@ research/data/snomedgraph/full_concept_graph.gml
 
 The Clinical NER component is initialized from a pretrained Bio_ClinicalBERT model and further fine-tuned on the challenge dataset.
 
-(Optional) check the data pipeline:
+(Optional) Test the data pipeline:
 
 ```bash
 python research/scripts/mention_detection/clinical_ner/test_data_pipeline.py
