@@ -35,6 +35,21 @@ Guidelines:
 - Mark ALL instances, even if repeated
 - Return only the marked text, no explanation"""
 
+SYSTEM_PROMPT_JSON = """You are a clinical named entity recognition system. Extract ALL clinical entities from the text as a JSON array.
+
+Clinical entities include:
+- Clinical findings (diseases, disorders, symptoms, signs)
+- Procedures (surgeries, treatments, diagnostic tests)
+- Body structures (anatomical locations, organs, body parts)
+
+Return a JSON array where each element has:
+- "entity": exact text as it appears
+- "start": character start position (0-indexed)
+- "end": character end position (exclusive)
+
+Return ONLY the JSON array, no other text."""
+
+
 
 def load_data(notes_path: str, annotations_path: str):
     if HAS_LOAD_DATA:
@@ -116,6 +131,35 @@ def parse_inline_output(original_text: str, marked_text: str) -> List[Dict]:
     return sorted(entities, key=lambda x: x['start'])
 
 
+def parse_json_output(original_text: str, json_text: str) -> List[Dict]:
+    """
+    Parse JSON output: [{"entity": ..., "start": ..., "end": ...}, ...]
+    into a list of spans with validated bounds.
+    """
+    try:
+        data = json.loads(json_text)
+    except Exception as e:
+        print(f"  JSON parse error: {e}")
+        return []
+
+    entities = []
+    for item in data:
+        try:
+            start = int(item["start"])
+            end = int(item["end"])
+            if 0 <= start < end <= len(original_text):
+                entities.append({
+                    "text": original_text[start:end],
+                    "start": start,
+                    "end": end,
+                })
+        except (KeyError, ValueError, TypeError):
+            continue
+
+    return sorted(entities, key=lambda x: x["start"])
+
+
+
 # ============== Evaluation Metrics ==============
 
 def char_level_metrics(pred_entities: List[Dict], true_entities: List[Dict]) -> Dict:
@@ -181,27 +225,32 @@ def span_level_metrics(pred_entities: List[Dict], true_entities: List[Dict]) -> 
 # ============== Model Inference ==============
 
 class ClinicalNERModel:
-    def __init__(self, model_id: str, api_key: str = None):
+    def __init__(self, model_id: str, api_key: str = None, output_format: str = "inline"):
         key = api_key or os.environ.get('OPENAI_API_KEY')
         if not key:
             raise ValueError("OpenAI API key required. Set OPENAI_API_KEY or pass api_key.")
         self.model_id = model_id
         self.client = OpenAI(api_key=key)
+        self.output_format = output_format
     
     def predict(self, text: str) -> List[Dict]:
         """Run inference on a single text."""
+        system_prompt = SYSTEM_PROMPT_JSON if self.output_format == "json" else SYSTEM_PROMPT_INLINE
         try:
             response = self.client.chat.completions.create(
                 model=self.model_id,
                 messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT_INLINE},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": text}
                 ],
                 temperature=0
                 # Let the model decide output length; no max_tokens cap
             )
             output = response.choices[0].message.content
-            return parse_inline_output(text, output)
+            if self.output_format == "json":
+                return parse_json_output(text, output)
+            else:
+                return parse_inline_output(text, output)
         except Exception as e:
             print(f"  Error: {e}")
             return []
@@ -368,6 +417,12 @@ if __name__ == '__main__':
     parser.add_argument('--quiet', action='store_true')
     parser.add_argument('--chunk-size', type=int, default=3000,
                     help='Max characters per chunk during inference.')
+    parser.add_argument(
+    '--format', choices=['inline', 'json'], default='json',
+    help='Model output format (inline or json)'
+)
+
+    
 
     args = parser.parse_args()
     
@@ -377,7 +432,7 @@ if __name__ == '__main__':
     print(f"Loaded {len(notes_df)} notes, {len(val_note_ids)} validation IDs")
     
     print(f"\nModel: {args.model}")
-    model = ClinicalNERModel(args.model, args.api_key)
+    model = ClinicalNERModel(args.model, args.api_key, output_format=args.format)
     
     results, predictions = evaluate(
         model, notes_df, annotations_df, val_note_ids,
@@ -401,3 +456,21 @@ if __name__ == '__main__':
     with open(metrics_file, 'w') as f:
         json.dump(results, f, indent=2)
     print(f"Metrics saved to {metrics_file}")
+
+
+    # python research/scripts/mention_detection/finetuning-gpt-4/evaluate_finetuned_model.py   
+    # --model ft:gpt-4o-mini-2024-07-18:chris-hokamp-personal:clinical-ner:CkUVbEQW   
+    # --notes research/data/mimic-iv_notes_training_set.csv   
+    # --annotations research/data/train_annotations.csv   
+    # --val-ids research/data/finetune_data/val_note_ids.txt   
+    # --output research/results/finetuned/val_predictions_metrics-chunk-500.csv   
+    # --chunk-size 500
+
+    # python research/scripts/mention_detection/finetuning-gpt-4/evaluate_finetuned_model.py \  
+    # --model ft:gpt-4o-mini-2024-07-18:chris-hokamp-personal:clinical-ner:Ckr9jcmZ \   
+    # --notes research/data/mimic-iv_notes_training_set.csv \   
+    # --annotations research/data/train_annotations.csv \  
+    # --val-ids research/data/finetune_data/val_note_ids.txt \  
+    # --output research/results/finetuned/val_predictions_json-chunk-3000.csv \ 
+    # --chunk-size 3000 \
+    # --format json

@@ -133,7 +133,7 @@ Return a JSON array where each element has:
 Return ONLY the JSON array, no other text."""
 
 
-def create_training_example(text: str, annotations: List[Dict], output_format: str = 'inline') -> Dict:
+def create_training_example(text: str, annotations: List[Dict], output_format: str = 'json') -> Dict:
     if output_format == 'json':
         system_prompt = SYSTEM_PROMPT_JSON
         assistant_response = format_output_json(text, annotations)
@@ -153,11 +153,12 @@ def create_training_example(text: str, annotations: List[Dict], output_format: s
 def prepare_finetune_dataset(
     notes_df, 
     annotations_df,
-    output_format: str = 'inline',
+    output_format: str = 'json',
     max_chunk_chars: int = 2000,
     chunk_overlap: int = 200,
     train_ratio: float = 0.9,
-    random_seed: int = 42
+    random_seed: int = 42,
+    output_dir: str  = None,
 ) -> Tuple[List[Dict], List[Dict]]:
     """
     Prepare fine-tuning dataset with note-level train/val split.
@@ -177,14 +178,21 @@ def prepare_finetune_dataset(
     
     print(f"  Split: {len(train_note_ids)} train notes, {len(val_note_ids)} val notes")
 
-    # SAVE NOTE IDS FOR EVALUATION
-    with open(Path(args.output_dir) / "train_note_ids.txt", "w") as f:
+       # SAVE NOTE IDS FOR EVALUATION
+    if output_dir is None:
+        raise ValueError("output_dir must be provided to save note ID files.")
+
+    out_path = Path(output_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    with open(out_path / "train_note_ids.txt", "w") as f:
         for nid in sorted(train_note_ids):
             f.write(str(nid) + "\n")
 
-    with open(Path(args.output_dir) / "val_note_ids.txt", "w") as f:
+    with open(out_path / "val_note_ids.txt", "w") as f:
         for nid in sorted(val_note_ids):
             f.write(str(nid) + "\n")
+
 
     
     train_examples = []
@@ -226,7 +234,7 @@ if __name__ == '__main__':
     parser.add_argument('--notes', default='research/data/mimic-iv_notes_training_set.csv')
     parser.add_argument('--annotations', default='research/data/train_annotations.csv')
     parser.add_argument('--output-dir', default='finetune_data')
-    parser.add_argument('--format', choices=['inline', 'json'], default='inline')
+    parser.add_argument('--format', choices=['inline', 'json'], default='json')
     parser.add_argument('--max-chunk-chars', type=int, default=2000)
     parser.add_argument('--chunk-overlap', type=int, default=200)
     parser.add_argument('--train-ratio', type=float, default=0.9)
@@ -247,7 +255,8 @@ if __name__ == '__main__':
         max_chunk_chars=args.max_chunk_chars,
         chunk_overlap=args.chunk_overlap,
         train_ratio=args.train_ratio,
-        random_seed=args.seed
+        random_seed=args.seed,
+        output_dir=args.output_dir
     )
     
     save_jsonl(train, f'{args.output_dir}/train_{args.format}.jsonl')

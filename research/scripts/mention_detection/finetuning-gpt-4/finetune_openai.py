@@ -20,7 +20,22 @@ Mark each entity with double square brackets: [[entity]]
 Guidelines:
 - Mark entities exactly as they appear (preserve spelling/case)
 - Mark ALL instances, even if repeated
-- Return only the marked text, no explanation"""
+- Return only the marked text, no explanation""" 
+
+SYSTEM_PROMPT_JSON = """You are a clinical named entity recognition system. Extract ALL clinical entities from the text as a JSON array.
+
+Clinical entities include:
+- Clinical findings (diseases, disorders, symptoms, signs)
+- Procedures (surgeries, treatments, diagnostic tests)
+- Body structures (anatomical locations, organs, body parts)
+
+Return a JSON array where each element has:
+- "entity": exact text as it appears
+- "start": character start position (0-indexed)
+- "end": character end position (exclusive)
+
+Return ONLY the JSON array, no other text."""
+
 
 
 def get_client(api_key=None):
@@ -96,16 +111,18 @@ def monitor_job(client, job_id, poll_interval=30):
         return None
 
 
-def test_model(client, model, text):
-    """Test model using same system prompt as training."""
+def test_model(client, model, text, output_format="json"):
+    system_prompt = SYSTEM_PROMPT_JSON if output_format == "json" else SYSTEM_PROMPT_INLINE
+    
     response = client.chat.completions.create(
         model=model,
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT_INLINE},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": text}
         ],
         temperature=0
     )
+    
     print("Input:", text[:200] + "..." if len(text) > 200 else text)
     print("\nOutput:", response.choices[0].message.content)
 
@@ -151,6 +168,7 @@ if __name__ == '__main__':
     # Test
     p = sub.add_parser('test', help='Test a fine-tuned model')
     p.add_argument('--model', required=True)
+    p.add_argument('--format', choices=['inline', 'json'], default='json')
     p.add_argument('--text', default="Patient has diabetes mellitus and hypertension. Underwent cardiac catheterization.")
     
     # All-in-one
@@ -192,7 +210,7 @@ if __name__ == '__main__':
         list_jobs(client, args.limit)
         
     elif args.cmd == 'test':
-        test_model(client, args.model, args.text)
+        test_model(client, args.model, args.text, output_format=args.format)
         
     elif args.cmd == 'run':
         train_id = upload_file(client, args.train)
@@ -208,3 +226,10 @@ if __name__ == '__main__':
             args.n_epochs
         )
         monitor_job(client, job_id)
+
+        # usage
+    #   python research/scripts/mention_detection/finetuning/finetune_openai.py run \
+    # --train research/data/finetune_data/train_inline.jsonl \
+    # --val   research/data/finetune_data/val_inline.jsonl \
+    # --model gpt-4o-mini-2024-07-18 \
+    # --n-epochs 3

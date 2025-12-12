@@ -13,6 +13,7 @@ research/data/
 data/
 datasets/
 scratch/
+research/models/
 # notebooks checkpoints
 .ipynb_checkpoints/
 
