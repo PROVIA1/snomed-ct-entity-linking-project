@@ -48,12 +48,21 @@ This section shows how to reproduce the current project setup: load data, build 
 
 ### 0) Prerequisites
 
+#### Obtaining the SNOMED Data
+
+Either get data from a team member, or [apply for access via the portal](https://mlds.ihtsdotools.org/#/landing) 
+Once access is granted, download the SnometCT international edition ((Example Link)[https://conf.spaces.snomed.org/wiki/spaces/RMT/pages/308020041/SNOMED+CT+December+2025+International+Edition+-+SNOMED+International+Release+notes]). 
+
+See below for where to place the data. 
+
+
 - **Python:** 3.12.3
 - **SNOMED CT RF2 release:** `SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z`
   - The RF2 folder name must match the release name exactly (required by the graph loader).
 - **Data access:** You must have local access to:
   - SNOMED CT International Edition (RF2)
   - PhysioNet SNOMED CT Entity Linking Challenge dataset (v1.1.0)
+
 
 #### Environment
 
