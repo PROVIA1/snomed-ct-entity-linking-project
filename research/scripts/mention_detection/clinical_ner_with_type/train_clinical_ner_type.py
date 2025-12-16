@@ -1,5 +1,5 @@
 """
-Training script for Bio_ClinicalBERT + CRF 
+Training script for Bio_ClinicalBERT + CRF
 """
 
 import os
@@ -24,8 +24,7 @@ warnings.filterwarnings('ignore')
 SEED = 42
 
 def set_seed(seed):
-    """Complete reproducibility - all random sources"""
-    random.seed(seed)  # Python random
+    random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
@@ -40,7 +39,7 @@ class Config:
     MAX_LEN = 512
     BATCH_SIZE = 8
     ACCUMULATION_STEPS = 4
-    EPOCHS = 15
+    EPOCHS = 30
     LEARNING_RATE = 3e-5
     WARMUP_RATIO = 0.1
     WEIGHT_DECAY = 0.01
@@ -66,10 +65,8 @@ class NERDataProcessor:
         
         notes['note_id'] = notes['note_id'].astype(str)
         annotations['note_id'] = annotations['note_id'].astype(str)
-        
         annotations = annotations.dropna(subset=['graph_type'])
         
-        # Pre-group annotations by note_id
         annotations_by_note = defaultdict(list)
         for _, row in annotations.iterrows():
             note_id = str(row['note_id'])
@@ -85,10 +82,6 @@ class NERDataProcessor:
         return notes, dict(annotations_by_note)
     
     def align_labels_with_tokens(self, entities: List[Dict], offset_mapping: List[Tuple[int, int]]) -> List[str]:
-        """
-        Align entity labels with tokens - use ANY overlap for maximum recall
-        CRF will learn proper boundaries
-        """
         labels = ['O'] * len(offset_mapping)
         
         for entity in entities:
@@ -99,11 +92,9 @@ class NERDataProcessor:
             first_token_found = False
             
             for token_idx, (token_start, token_end) in enumerate(offset_mapping):
-                # Skip special tokens (offset = (0, 0))
                 if token_start == token_end:
                     continue
                 
-                # Check if token overlaps entity (ANY overlap)
                 if token_start < entity_end and token_end > entity_start:
                     if not first_token_found:
                         labels[token_idx] = f'B-{entity_type}'
@@ -114,7 +105,6 @@ class NERDataProcessor:
         return labels
     
     def repair_bio_sequence(self, labels: List[str]) -> List[str]:
-        """Fix illegal BIO sequences"""
         repaired = []
         prev_label = 'O'
         
@@ -153,7 +143,6 @@ class NERDataProcessor:
         return repaired
     
     def process_note(self, note_id: str, text: str, entities: List[Dict]) -> List[Dict]:
-        """Process note with tokenizer overflow - everything in original coordinates"""
         encoding = self.tokenizer(
             text,
             max_length=self.max_len,
@@ -171,7 +160,6 @@ class NERDataProcessor:
             chunk_input_ids = encoding['input_ids'][chunk_idx]
             chunk_offset_mapping = encoding['offset_mapping'][chunk_idx]
             
-            # Get chunk character range
             chunk_start = chunk_end = None
             for start, end in chunk_offset_mapping:
                 if start != end:
@@ -182,23 +170,18 @@ class NERDataProcessor:
             if chunk_start is None:
                 continue
             
-            # Filter entities overlapping this chunk
             chunk_entities = [
                 e for e in entities 
                 if e['start'] < chunk_end and e['end'] > chunk_start
             ]
             
-            # Align labels (all in original coordinates)
             labels = self.align_labels_with_tokens(chunk_entities, chunk_offset_mapping)
             labels = self.repair_bio_sequence(labels)
             
             tokens = self.tokenizer.convert_ids_to_tokens(chunk_input_ids)
             
-            # Verify lengths match
-            assert len(tokens) == len(labels) == len(chunk_input_ids), \
-                f"Length mismatch: tokens={len(tokens)}, labels={len(labels)}, ids={len(chunk_input_ids)}"
+            assert len(tokens) == len(labels) == len(chunk_input_ids)
             
-            # Skip very short chunks
             if sum(1 for t in tokens if not t.startswith('[')) < 10:
                 continue
             
@@ -237,32 +220,20 @@ class NERDataset(Dataset):
         tokens = example['tokens']
         labels = example['labels']
         
-        # Verify input lengths match
-        assert len(tokens) == len(labels), f"Token/label mismatch: {len(tokens)} vs {len(labels)}"
-        
         token_ids = self.tokenizer.convert_tokens_to_ids(tokens)
         label_ids = [self.label2id[label] for label in labels]
-        
-        # Create attention mask
         attention_mask = [1] * len(token_ids)
         
-        # Pad or truncate to max_len
         current_len = len(token_ids)
         if current_len < self.max_len:
-            # Pad
             pad_len = self.max_len - current_len
             token_ids = token_ids + [self.tokenizer.pad_token_id] * pad_len
             attention_mask = attention_mask + [0] * pad_len
             label_ids = label_ids + [self.label2id['O']] * pad_len
         else:
-            # Truncate
             token_ids = token_ids[:self.max_len]
             attention_mask = attention_mask[:self.max_len]
             label_ids = label_ids[:self.max_len]
-        
-        # Final verification
-        assert len(token_ids) == len(attention_mask) == len(label_ids) == self.max_len, \
-            f"Output length mismatch: ids={len(token_ids)}, mask={len(attention_mask)}, labels={len(label_ids)}"
         
         return {
             'input_ids': torch.tensor(token_ids, dtype=torch.long),
@@ -285,29 +256,10 @@ class BertCRF(nn.Module):
         emissions = self.classifier(sequence_output)
         
         if labels is not None:
-            # Create mask that excludes padding AND special tokens (CLS/SEP)
-            # attention_mask handles padding (0 = pad, 1 = real token)
-            # We need to additionally mask CLS (position 0) and SEP (last non-pad position)
-            
-            mask = attention_mask.bool().clone()
-            batch_size, seq_len = mask.shape
-            
-            # Mask out CLS token (position 0)
-            mask[:, 0] = False
-            
-            # Mask out SEP token (last position before padding)
-            for i in range(batch_size):
-                # Find last non-pad position (where attention_mask == 1)
-                non_pad_positions = (attention_mask[i] == 1).nonzero(as_tuple=True)[0]
-                if len(non_pad_positions) > 0:
-                    last_pos = non_pad_positions[-1].item()
-                    mask[i, last_pos] = False  # Mask SEP
-            
-            # CRF loss with proper masking
+            mask = attention_mask.bool()
             loss = -self.crf(emissions, labels, mask=mask, reduction='mean')
             return loss
         else:
-            # For inference, use full attention mask
             mask = attention_mask.bool()
             predictions = self.crf.decode(emissions, mask=mask)
             return predictions
@@ -345,7 +297,6 @@ def train_epoch(model, dataloader, optimizer, scheduler, device, accumulation_st
     return total_loss / len(dataloader)
 
 def evaluate(model, dataloader, device, id2label, tokenizer):
-    """Evaluate - exclude special tokens and padding from metrics"""
     model.eval()
     predictions = []
     true_labels = []
@@ -367,10 +318,8 @@ def evaluate(model, dataloader, device, id2label, tokenizer):
                 label_filtered = []
                 
                 for token, p, l, m in zip(tokens, pred, label, mask):
-                    # Skip padding
                     if m.item() == 0:
                         continue
-                    # Skip special tokens
                     if token in special_tokens:
                         continue
                     
@@ -399,7 +348,6 @@ def main():
     notes, annotations_by_note = processor.load_data(config.TRAIN_NOTES, config.TRAIN_ANNOTATIONS)
     all_examples = processor.create_dataset(notes, annotations_by_note)
     
-    # Extract unique labels
     all_labels = set()
     for example in all_examples:
         all_labels.update(example['labels'])
@@ -410,7 +358,6 @@ def main():
     label2id = {label: i for i, label in enumerate(unique_labels)}
     id2label = {i: label for label, i in label2id.items()}
     
-    # Data splitting
     note_ids = notes['note_id'].unique()
     split_dir = os.path.join(config.OUTPUT_DIR, 'splits')
     
@@ -434,17 +381,14 @@ def main():
                 for nid in sorted(ids):
                     f.write(nid + '\n')
     
-    # Filter examples
     train_ex = [ex for ex in all_examples if ex['note_id'] in train_note_ids]
     val_ex = [ex for ex in all_examples if ex['note_id'] in val_note_ids]
     test_ex = [ex for ex in all_examples if ex['note_id'] in test_note_ids]
     
-    # Create datasets
     train_dataset = NERDataset(train_ex, tokenizer, label2id, config.MAX_LEN)
     val_dataset = NERDataset(val_ex, tokenizer, label2id, config.MAX_LEN)
     test_dataset = NERDataset(test_ex, tokenizer, label2id, config.MAX_LEN)
     
-    # Shared generator and worker init for reproducibility
     def worker_init_fn(worker_id):
         np.random.seed(SEED + worker_id)
         random.seed(SEED + worker_id)
@@ -455,19 +399,21 @@ def main():
     train_loader = DataLoader(train_dataset, batch_size=config.BATCH_SIZE, shuffle=True, 
                               worker_init_fn=worker_init_fn, generator=g)
     val_loader = DataLoader(val_dataset, batch_size=config.BATCH_SIZE, shuffle=False,
-                           worker_init_fn=worker_init_fn)
+                           worker_init_fn=worker_init_fn, generator=g)
     test_loader = DataLoader(test_dataset, batch_size=config.BATCH_SIZE, shuffle=False,
-                            worker_init_fn=worker_init_fn)
+                            worker_init_fn=worker_init_fn, generator=g)
     
-    # Model
     model = BertCRF(config.MODEL_NAME, len(unique_labels), dropout=0.1).to(config.DEVICE)
     
     optimizer = AdamW(model.parameters(), lr=config.LEARNING_RATE, weight_decay=config.WEIGHT_DECAY)
     total_steps = len(train_loader) * config.EPOCHS // config.ACCUMULATION_STEPS
     warmup_steps = int(total_steps * config.WARMUP_RATIO)
-    scheduler = get_linear_schedule_with_warmup(optimizer, warmup_steps, total_steps)
+    scheduler = get_linear_schedule_with_warmup(
+        optimizer,
+        num_warmup_steps=warmup_steps,
+        num_training_steps=total_steps
+    )
     
-    # Training loop
     best_f1 = 0
     patience_counter = 0
     
@@ -499,7 +445,6 @@ def main():
                 print("Early stopping")
                 break
     
-    # Test evaluation
     checkpoint = torch.load(os.path.join(config.OUTPUT_DIR, 'best_model.pt'), weights_only=False)
     model.load_state_dict(checkpoint['model_state_dict'])
     test_metrics = evaluate(model, test_loader, config.DEVICE, id2label, tokenizer)
@@ -507,3 +452,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+#python research/scripts/mention_detection/clinical_ner_with_type/train_clinical_ner_type.py
