@@ -9,12 +9,8 @@ Pipeline:
 - Map predicted char spans -> token spans via offsets overlap
 - Prune overlaps by score (then longer, then earlier start)
 - Convert gold/pred spans -> BIO
-- Evaluate with nervaluate (robust across versions)
-- Save JSON safely (handles EvaluationResult objects)
-
-Notes:
-- This evaluates on your *chunked* test set (each chunk is an "example").
-- If you want true raw-note evaluation, store raw text per chunk during prep.
+- Evaluate with nervaluate 
+- Save JSON safely 
 
 Install:
   pip install nervaluate
@@ -271,7 +267,7 @@ def predict_spans_char_to_tok(
 
 
 # =========================
-# NERVALUATE EVAL (ROBUST)
+# NERVALUATE EVAL
 # =========================
 
 def evaluate_with_nervaluate(

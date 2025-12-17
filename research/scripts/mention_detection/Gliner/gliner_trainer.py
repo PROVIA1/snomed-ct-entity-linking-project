@@ -5,9 +5,9 @@ GLiNER (gliner==0.2.24) end-to-end script (UPDATED):
 - Robust whitespace tokenization with exact char offsets
 - Char-span -> token-span mapping (overlap or strict)
 - Splits deterministically by note_id (note-level split)
-- ✅ Chunks long notes into overlapping token windows (fixes OOM on long notes)
+- Chunks long notes into overlapping token windows (fixes OOM on long notes)
 - Fine-tunes Ihor/gliner-biomed-large-v1.0 with Early Stopping
-- ✅ Uses the correct concrete collator for UniEncoderSpanGLiNER:
+- Uses the correct concrete collator for UniEncoderSpanGLiNER:
     UniEncoderSpanDataCollator (creates tensors: input_ids/attention_mask/labels)
 - Writes prepared GLiNER data to: research/data/gliner_data
 - Saves the *best* model when load_best_model_at_end=True
@@ -35,7 +35,6 @@ from transformers import EarlyStoppingCallback, AutoTokenizer
 import transformers
 import gliner
 
-# ✅ Correct collator class for UniEncoderSpanGLiNER in gliner==0.2.24
 from gliner.data_processing.collator import UniEncoderSpanDataCollator
 
 
@@ -142,7 +141,7 @@ def char_span_to_token_span_strict(
 
 
 # ============================================================================
-# CHUNKING (TOKEN WINDOWS WITH OVERLAP)  ✅
+# CHUNKING (TOKEN WINDOWS WITH OVERLAP)  
 # ============================================================================
 
 def chunk_tokens_with_overlap(
@@ -196,7 +195,7 @@ def chunk_tokens_with_overlap(
 
 
 # ============================================================================
-# DATA PREP (SPLIT BY NOTE_ID, DETERMINISTIC ORDER)
+# DATA PREP (SPLIT BY NOTE_ID)
 # ============================================================================
 
 def _require_columns(df: pd.DataFrame, cols: List[str], name: str) -> None:
@@ -214,13 +213,13 @@ def prepare_data(
     val_ratio: float = 0.1,
     trim_annotation_whitespace: bool = True,
     strict_span_mapping: bool = False,
-    # ✅ chunk settings
+    # chunk settings
     chunk_max_tokens: int = 512,
     chunk_stride: int = 128,
 ) -> List[str]:
     """
-    Creates note-level examples and splits by note_id deterministically.
-    ✅ Each note is chunked into overlapping windows (token-level) to avoid OOM.
+    Creates note-level examples and splits by note_id.
+    Each note is chunked into overlapping windows (token-level) .
     """
     logger.info("Loading CSVs...")
     notes_df = pd.read_csv(notes_path)
@@ -299,7 +298,7 @@ def prepare_data(
             skipped_notes += 1
             continue
 
-        # ✅ chunk the note into overlapping windows and remap spans
+        # chunk the note into overlapping windows and remap spans
         chunks = chunk_tokens_with_overlap(
             tokens=tokens,
             ner_spans=ner_spans,
@@ -328,7 +327,7 @@ def prepare_data(
     val_ids = note_ids[train_end:val_end]
     test_ids = note_ids[val_end:]
 
-    # ✅ flatten chunks into a single list for each split
+    # flatten chunks into a single list for each split
     train_data = [ex for i in train_ids for ex in examples_by_note[i]]
     val_data   = [ex for i in val_ids   for ex in examples_by_note[i]]
     test_data  = [ex for i in test_ids  for ex in examples_by_note[i]]
@@ -374,12 +373,12 @@ def train_model(
     output_dir: str,
     model_name: str = "Ihor/gliner-biomed-large-v1.0",
     num_epochs: int = 10,
-    batch_size: int = 1,                 # ✅ lower to reduce OOM; raise later if stable
+    batch_size: int = 1,                 #  lower to reduce OOM;
     learning_rate: float = 5e-6,
-    gradient_accumulation_steps: int = 16,  # ✅ keeps effective batch ~16
+    gradient_accumulation_steps: int = 16,  #  keeps effective batch ~16
     early_stopping_patience_epochs: int = 3,
     logging_steps: int = 50,
-    use_bf16_if_available: bool = True,     # ✅ 4090 supports bf16
+    use_bf16_if_available: bool = True,     #  4090 supports bf16
 ):
     use_cuda = torch.cuda.is_available()
     logger.info(f"CUDA available: {use_cuda}")
@@ -557,3 +556,5 @@ if __name__ == "__main__":
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     main()
+
+#python research/scripts/mention_detection/Gliner/gliner_trainer.py
