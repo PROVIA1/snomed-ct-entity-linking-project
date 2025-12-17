@@ -27,7 +27,10 @@ import warnings
 warnings.filterwarnings("ignore")
 
 from gliner import GLiNER
-from nervaluate.evaluator import Evaluator  # ✅ robust import
+from nervaluate.evaluator import Evaluator  
+from sklearn.metrics import confusion_matrix
+import pandas as pd
+
 
 
 # =========================
@@ -327,6 +330,35 @@ def evaluate_with_nervaluate(
 
     return normalized
 
+def save_confusion_matrix(
+    y_true_seqs: List[List[str]],
+    y_pred_seqs: List[List[str]],
+    out_dir: str,
+    prefix: str = "confusion_matrix",
+):
+    # Flatten token sequences
+    y_true = [lab for seq in y_true_seqs for lab in seq]
+    y_pred = [lab for seq in y_pred_seqs for lab in seq]
+
+    labels = sorted(set(y_true) | set(y_pred))
+    cm = confusion_matrix(y_true, y_pred, labels=labels)
+
+    # JSON
+    cm_json = {"labels": labels, "matrix": cm.tolist()}
+    json_path = os.path.join(out_dir, f"{prefix}.json")
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(cm_json, f, indent=2, ensure_ascii=False)
+
+    # CSV (readable)
+    csv_path = os.path.join(out_dir, f"{prefix}.csv")
+    df = pd.DataFrame(cm, index=labels, columns=labels)
+    df.to_csv(csv_path)
+
+    print("\nSaved confusion matrix:")
+    print(f"  - {json_path}")
+    print(f"  - {csv_path}")
+
+
 
 # =========================
 # MAIN
@@ -387,6 +419,16 @@ def main():
 
     normalized = evaluate_with_nervaluate(y_true, y_pred, labels)
 
+    out_dir = os.path.dirname(args.out_json) or "."
+    os.makedirs(out_dir, exist_ok=True)
+
+    save_confusion_matrix(
+        y_true_seqs=y_true,
+        y_pred_seqs=y_pred,
+        out_dir=out_dir,
+        prefix=f"confusion_matrix_thr_{args.threshold}",
+    )
+
     os.makedirs(os.path.dirname(args.out_json) or ".", exist_ok=True)
     payload = {
         "threshold": args.threshold,
@@ -415,3 +457,14 @@ if __name__ == "__main__":
 #   --device cuda 
 
 #   --debug_char_end_once
+
+# for t in 0.3 0.4 0.5 0.6 0.7; do #for different thresholds
+#   python research/scripts/mention_detection/Gliner/eval_nervaluate_gliner.py \
+#     --model_dir research/models/gliner_model_output/final_model \
+#     --test_json research/data/gliner_data/test.json \
+#     --entity_types research/data/gliner_data/entity_types.json \
+#     --threshold $t \
+#     --device cuda \
+#     --out_json research/results/gliner_model_output/nervaluate_thr_${t}.json
+# done
+

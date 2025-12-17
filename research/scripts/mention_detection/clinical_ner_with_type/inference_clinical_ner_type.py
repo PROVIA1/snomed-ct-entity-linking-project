@@ -21,9 +21,11 @@ from typing import List, Dict, Tuple, Any
 from collections import defaultdict
 from transformers import AutoTokenizer, AutoModel
 from torchcrf import CRF
-from nervaluate.evaluator import Evaluator  # ✅ official docs import
+from nervaluate.evaluator import Evaluator  
 import warnings
 warnings.filterwarnings("ignore")
+from sklearn.metrics import confusion_matrix
+import numpy as np
 
 
 # =========================
@@ -288,7 +290,7 @@ def build_note_sequence_deoverlap(
 
 
 # =========================
-# NERVALUATE (ROBUST)
+# NERVALUATE 
 # =========================
 
 def normalize_nervaluate_output(out: Any) -> Dict[str, Any]:
@@ -381,6 +383,37 @@ def evaluate_with_nervaluate(
 
     return normalized
 
+def save_confusion_matrix(
+    all_true: List[List[str]],
+    all_pred: List[List[str]],
+    out_dir: str,
+):
+    # Flatten token sequences
+    y_true = [lab for seq in all_true for lab in seq]
+    y_pred = [lab for seq in all_pred for lab in seq]
+
+    labels = sorted(set(y_true) | set(y_pred))
+
+    cm = confusion_matrix(y_true, y_pred, labels=labels)
+
+    # Save as JSON
+    cm_json = {
+        "labels": labels,
+        "matrix": cm.tolist(),
+    }
+
+    with open(os.path.join(out_dir, "confusion_matrix.json"), "w") as f:
+        json.dump(cm_json, f, indent=2)
+
+    # Also save a readable CSV
+    df = pd.DataFrame(cm, index=labels, columns=labels)
+    df.to_csv(os.path.join(out_dir, "confusion_matrix.csv"))
+
+    print("\nSaved confusion matrix:")
+    print(f"  - confusion_matrix.json")
+    print(f"  - confusion_matrix.csv")
+
+
 
 # =========================
 # MAIN
@@ -433,6 +466,12 @@ def main():
 
     results = evaluate_with_nervaluate(all_true, all_pred, entity_types)
 
+    save_confusion_matrix(
+    all_true=all_true,
+    all_pred=all_pred,
+    out_dir=cfg.OUTPUT_DIR,
+)
+
     out_path = os.path.join(cfg.OUTPUT_DIR, "results.json")
     with open(out_path, "w") as f:
         json.dump(to_jsonable(results), f, indent=2)
@@ -442,3 +481,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+#python research/scripts/mention_detection/clinical_ner_with_type/inference_clinical_ner_type.py
