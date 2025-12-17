@@ -135,8 +135,16 @@ snomed-ct-entity-linking-project/
 │   │   │   │   ├── inference_clinical_ner.py
 │   │   │   │   └── test_data_pipeline.py
 │   │   │   │
-│   │   │   └── clinical_ner_with_type/     # NER with entity type prediction
-│   │
+│   │   │   ├── clinical_ner_with_type/     # NER with entity type prediction
+│   │   │   │   ├── train_clinical_ner_type.py
+│   │   │   │   ├── inference_clinical_ner_type.py
+│   │   │   │   └── concept_type_extraction.py # Etract SNOMED concept types
+│   │   │   │
+│   │   │   └── gliner/                         #Finetune GLiNER
+│   │   │       ├── gliner_trainer.py
+│   │   │       ├── eval_gliner_spanlevel.py
+│   │   │       └── eval_nervaluate_gliner.py
+│   │   │
 │   └── EDA-snomed.ipynb                    # Exploratory data analysis
 
 ```
@@ -270,3 +278,49 @@ python research/scripts/mention_detection/finetuning-gpt-4/evaluate_finetuned_mo
   --chunk-size 3000 \
   --format json
   ```
+##### Clinical NER with entity types
+Finetune the typed clinical NER model:
+
+First obtain the SNOMED concept types:
+```bash
+python research/scripts/mention_detection/clinical_ner_with_type/concept_type-extraction.py
+```
+
+Then finetune:
+```bash
+python research/scripts/mention_detection/clinical_ner_with_type/train_clinical_ner_type.py
+```
+
+Run inference on the test split:
+```bash
+python research/scripts/mention_detection/clinical_ner_with_type/inference_clinical_ner_type.py
+```
+##### GLiNER
+Finetune GLiNER:
+```bash
+python research/scripts/mention_detection/Gliner/gliner_trainer.py
+```
+Evaluate using span level matching:
+```bash
+python research/scripts/mention_detection/Gliner/eval_gliner_spanlevel.py \
+  --model_dir research/models/gliner_model_output/final_model \
+  --test_json research/data/gliner_data/test.json \
+  --entity_types research/data/gliner_data/entity_types.json \
+  --threshold 0.5 \
+  --device cuda \
+  --out_json research/results/gliner_model_output/span_eval_thr_0.5.json
+
+```
+Evaluate using nervaluate
+```bash
+python research/scripts/mention_detection/Gliner/eval_nervaluate_gliner.py \
+  --model_dir research/models/gliner_model_output/final_model \
+  --test_json research/data/gliner_data/test.json \
+  --entity_types research/data/gliner_data/entity_types.json \
+  --threshold 0.5 \
+  --device cuda 
+
+```
+
+
+
