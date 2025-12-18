@@ -138,7 +138,7 @@ snomed-ct-entity-linking-project/
 │   │   │   ├── clinical_ner_with_type/     # NER with entity type prediction
 │   │   │   │   ├── train_clinical_ner_type.py
 │   │   │   │   ├── inference_clinical_ner_type.py
-│   │   │   │   └── concept_type_extraction.py # Etract SNOMED concept types
+│   │   │   │   └── concept_type_extraction.py # Extract SNOMED concept types
 │   │   │   │
 │   │   │   └── gliner/                         #Finetune GLiNER
 │   │   │       ├── gliner_trainer.py

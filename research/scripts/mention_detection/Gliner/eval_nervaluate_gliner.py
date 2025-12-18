@@ -376,7 +376,7 @@ def main():
     ap.add_argument(
         "--end_inclusive",
         action="store_true",
-        help="Use only if debug confirms end is inclusive. Your debug showed it's exclusive, so leave this OFF.",
+        help=" debug showed it's exclusive, so leave this OFF.",
     )
     args = ap.parse_args()
 
@@ -448,23 +448,6 @@ if __name__ == "__main__":
 
 
 
-#tocheck 
-# python research/scripts/mention_detection/Gliner/eval_nervaluate_gliner.py \
-#   --model_dir research/models/gliner_model_output/final_model \
-#   --test_json research/data/gliner_data/test.json \
-#   --entity_types research/data/gliner_data/entity_types.json \
-#   --threshold 0.5 \
-#   --device cuda 
 
-#   --debug_char_end_once
 
-# for t in 0.3 0.4 0.5 0.6 0.7; do #for different thresholds
-#   python research/scripts/mention_detection/Gliner/eval_nervaluate_gliner.py \
-#     --model_dir research/models/gliner_model_output/final_model \
-#     --test_json research/data/gliner_data/test.json \
-#     --entity_types research/data/gliner_data/entity_types.json \
-#     --threshold $t \
-#     --device cuda \
-#     --out_json research/results/gliner_model_output/nervaluate_thr_${t}.json
-# done
 

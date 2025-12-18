@@ -481,4 +481,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-#python research/scripts/mention_detection/clinical_ner_with_type/inference_clinical_ner_type.py

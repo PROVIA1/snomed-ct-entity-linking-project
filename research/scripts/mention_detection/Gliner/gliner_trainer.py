@@ -397,7 +397,7 @@ def train_model(
     logger.info(f"Loading model: {model_name}")
     model = GLiNER.from_pretrained(model_name)
 
-    # ✅ Use slow tokenizer (avoids SentencePiece fast tokenizer byte-fallback warning)
+    # Use slow tokenizer (avoids SentencePiece fast tokenizer byte-fallback warning)
     tokenizer = AutoTokenizer.from_pretrained(model.config.model_name, use_fast=False)
 
     # Optional: gradient checkpointing (try both patterns)
@@ -428,7 +428,7 @@ def train_model(
         do_eval=True,
 
         per_device_train_batch_size=batch_size,
-        per_device_eval_batch_size=batch_size,   # ✅ don't double eval batch; saves VRAM
+        per_device_eval_batch_size=batch_size,   #
         gradient_accumulation_steps=gradient_accumulation_steps,
 
         learning_rate=learning_rate,
@@ -455,7 +455,7 @@ def train_model(
         report_to=None,
     )
 
-    # ✅ Correct concrete collator for your model type (UniEncoderSpanGLiNER)
+    #  Correct concrete collator for your model type (UniEncoderSpanGLiNER)
     data_collator = UniEncoderSpanDataCollator(
         config=model.config,
         data_processor=model.data_processor,
@@ -519,7 +519,7 @@ def main():
         val_ratio=0.1,
         trim_annotation_whitespace=True,
         strict_span_mapping=False,
-        # ✅ chunking knobs (reduce max_tokens if you still OOM)
+        # chunking knobs (reduce max_tokens if you still OOM)
         chunk_max_tokens=256,
         chunk_stride=128,
     )
@@ -557,4 +557,3 @@ if __name__ == "__main__":
         torch.cuda.empty_cache()
     main()
 
-#python research/scripts/mention_detection/Gliner/gliner_trainer.py

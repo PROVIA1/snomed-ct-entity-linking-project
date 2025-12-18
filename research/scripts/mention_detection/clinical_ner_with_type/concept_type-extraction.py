@@ -326,4 +326,3 @@ none_ids = concept_type_df.loc[
 print("Number of missing concepts:", len(none_ids))
 print("First 20 missing concept_ids:", none_ids[:20])
 
-#python research/scripts/mention_detection/clinical_ner_with_type/concept_type-extraction.py
