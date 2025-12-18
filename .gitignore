@@ -13,8 +13,8 @@ research/data/
 data/
 datasets/
 scratch/
-research/models/
 research/results/
+research/models/
 # notebooks checkpoints
 .ipynb_checkpoints/
 research/results/finetuned/
