@@ -85,7 +85,11 @@ git checkout feature/mention-detection
 ```
 
 ### 2) Create environment & install dependencies
-(Optional) Create and activate a Python virtual environment.
+Create and activate a Python virtual environment.
+
+```bash
+python -m venv snomed-ct && \
+source snomed-ct/bin/activate
 
 Install the required Python dependencies for this project.
 ```bash
