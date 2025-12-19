@@ -49,7 +49,7 @@ class Config:
     TRAIN_ANNOTATIONS = "research/data/train_annotations_with_types.csv"
     TRAIN_NOTES = "research/data/mimic-iv_notes_training_set.csv"
     OUTPUT_DIR = "research/models/clinical_ner_type"
-    DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    DEVICE = torch.device("cuda" if torch.cuda.is_available() else ("mps" if hasattr(torch.backends, 'mps') and torch.backends.mps.is_available() else "cpu"))
     VAL_SPLIT = 0.15
     TEST_SPLIT = 0.15
 
