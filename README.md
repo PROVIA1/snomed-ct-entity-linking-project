@@ -50,7 +50,7 @@ This section shows how to reproduce the current project setup: load data, build 
 
 #### Obtaining the SNOMED Data
 
-Please [apply for access via the portal](https://mlds.ihtsdotools.org/#/landing) 
+Either get data from a team member, or [apply for access via the portal](https://mlds.ihtsdotools.org/#/landing) 
 Once access is granted, download the SnometCT international edition ((Example Link)[https://conf.spaces.snomed.org/wiki/spaces/RMT/pages/308020041/SNOMED+CT+December+2025+International+Edition+-+SNOMED+International+Release+notes]). 
 
 See below for where to place the data. 
@@ -80,11 +80,7 @@ cd snomed-ct-entity-linking-project
 ```
 
 ### 2) Create environment & install dependencies
-Create and activate a Python virtual environment.
-
-```bash
-python -m venv snomed-ct && \
-source snomed-ct/bin/activate
+(Optional) Create and activate a Python virtual environment.
 
 Install the required Python dependencies for this project.
 ```bash
@@ -111,7 +107,7 @@ snomed-ct-entity-linking-project/
 ├── requirements.txt
 ├── README.md
 ├── research/
-│   ├── data/
+│   ├── data/                                # This folder is added to .gitignore
 │   │   ├── snomedgraph/                    # SNOMED CT RF2 files and constructed graph
 │   │   │   ├── SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z/
 │   │   │   └── full_concept_graph.gml
@@ -158,12 +154,7 @@ To verify that the clinical notes and annotation files can be loaded correctly:
 python research/scripts/load_data.py
 
 ```
-```bash
-Loaded 204 MIMIC notes
-Loaded 51574 annotations
 
-MIMIC Notes columns: ['note_id', 'text']
-Annotations columns: ['note_id', 'start', 'end', 'concept_id']
 
 #### SNOMED CT graph construction
 
