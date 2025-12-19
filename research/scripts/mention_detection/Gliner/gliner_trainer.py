@@ -37,6 +37,10 @@ import gliner
 
 from gliner.data_processing.collator import UniEncoderSpanDataCollator
 
+DEVICE = torch.device(
+    "cuda" if torch.cuda.is_available()
+    else ("mps" if hasattr(torch.backends, "mps") and torch.backends.mps.is_available() else "cpu")
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)

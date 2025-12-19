@@ -78,11 +78,6 @@ The experiments in this repository were run on:
 git clone https://github.com/PROVIA1/snomed-ct-entity-linking-project.git
 cd snomed-ct-entity-linking-project
 ```
-To reproduce the current branch on mention detection:
-
-```bash 
-git checkout feature/mention-detection
-```
 
 ### 2) Create environment & install dependencies
 Create and activate a Python virtual environment.
