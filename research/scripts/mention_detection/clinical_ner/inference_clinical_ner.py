@@ -195,7 +195,7 @@ class NERPredictor:
     """Make predictions on clinical notes and convert to character spans"""
     
     def __init__(self, model_path: str, config_path: str, device: str = 'cuda'):
-        self.device = torch.device(device if torch.cuda.is_available() else 'cpu')
+        self.device = torch.device(device if device else ('cuda' if torch.cuda.is_available() else ('mps' if hasattr(torch.backends, 'mps') and torch.backends.mps.is_available() else 'cpu')))
         
         # Load config
         with open(config_path, 'r') as f:
