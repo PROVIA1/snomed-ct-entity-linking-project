@@ -50,7 +50,7 @@ This section shows how to reproduce the current project setup: load data, build 
 
 #### Obtaining the SNOMED Data
 
-Either get data from a team member, or [apply for access via the portal](https://mlds.ihtsdotools.org/#/landing) 
+Please [apply for access via the portal](https://mlds.ihtsdotools.org/#/landing) 
 Once access is granted, download the SnometCT international edition ((Example Link)[https://conf.spaces.snomed.org/wiki/spaces/RMT/pages/308020041/SNOMED+CT+December+2025+International+Edition+-+SNOMED+International+Release+notes]). 
 
 See below for where to place the data. 
