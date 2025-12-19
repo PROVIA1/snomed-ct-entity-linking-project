@@ -163,7 +163,12 @@ To verify that the clinical notes and annotation files can be loaded correctly:
 python research/scripts/load_data.py
 
 ```
+```bash
+Loaded 204 MIMIC notes
+Loaded 51574 annotations
 
+MIMIC Notes columns: ['note_id', 'text']
+Annotations columns: ['note_id', 'start', 'end', 'concept_id']
 
 #### SNOMED CT graph construction
 
