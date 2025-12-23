@@ -296,6 +296,57 @@ annotations_with_types.to_csv(OUTPUT_ANNOTATIONS, index=False)
 print(f"✓ Saved: {OUTPUT_ANNOTATIONS}")
 print(f"  ({len(annotations_with_types):,} rows)")
 
+# --------------------------------------------------------------------------
+# EXTRA OUTPUTS: cleaned annotations + inactive concept ids
+# --------------------------------------------------------------------------
+
+CLEANED_OUTPUT = "research/data/train_annotations_cleaned.csv"
+INACTIVE_OUTPUT = "research/data/train_inactive_concept_ids.csv"
+
+# Normalize "empty" graph_type values: treat "", "   " as missing (NaN)
+annotations_with_types["graph_type"] = (
+    annotations_with_types["graph_type"]
+    .astype("string")
+    .str.strip()
+    .replace({"": pd.NA})
+)
+
+# Rows where graph_type is missing (NaN after normalization)
+inactive_df = annotations_with_types.loc[
+    annotations_with_types["graph_type"].isna(),
+    ["note_id", "start", "end", "concept_id"],
+].copy()
+
+# Rows where graph_type is present
+cleaned_df = annotations_with_types.loc[
+    annotations_with_types["graph_type"].notna()
+].copy()
+
+# Save both
+cleaned_df.to_csv(CLEANED_OUTPUT, index=False)
+print(f"✓ Saved: {CLEANED_OUTPUT}  ({len(cleaned_df):,} rows)")
+
+inactive_df.to_csv(INACTIVE_OUTPUT, index=False)
+print(f"✓ Saved: {INACTIVE_OUTPUT}  ({len(inactive_df):,} rows)")
+
+# --------------------------------------------------------------------------
+# UNIQUE inactive concept IDs
+# --------------------------------------------------------------------------
+UNIQUE_INACTIVE_OUTPUT = "research/data/train_inactive_concept_ids_unique.csv"
+
+unique_inactive_concepts = (
+    inactive_df[["concept_id"]]
+    .drop_duplicates()
+    .sort_values("concept_id")
+)
+
+unique_inactive_concepts.to_csv(UNIQUE_INACTIVE_OUTPUT, index=False)
+print(
+    f"✓ Saved: {UNIQUE_INACTIVE_OUTPUT} "
+    f"({len(unique_inactive_concepts):,} unique concept_ids)"
+)
+
+
 concept_type_df.to_csv(OUTPUT_MAPPING, index=False)
 print(f"✓ Saved: {OUTPUT_MAPPING}")
 print(f"  ({len(concept_type_df):,} rows)")
@@ -317,6 +368,9 @@ print("=" * 70)
 print("\nDataFrames created:")
 print("  - annotations_with_types: annotations + graph_type + semantic_tag + fsn")
 print("  - concept_type_df: concept_id -> graph_type + semantic_tag + fsn + synonyms")
+print("  - annotations_cleaned: annotations with inactive concept_ids removed")
+print("  - inactive_concept_ids: inactive concept ids")
+print("  - inactive_concept_ids_unique: unique list of inactive concept_id values")
 
 # which concept_ids are missing?
 none_ids = concept_type_df.loc[
