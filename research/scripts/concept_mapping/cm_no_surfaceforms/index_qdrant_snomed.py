@@ -26,7 +26,7 @@ from transformers import AutoModel, AutoTokenizer
 TERMS_PARQUET = Path("research/data/snomedgraph/terms.parquet")
 TERMS_CSV_FALLBACK = Path("research/data/snomedgraph/terms.csv")
 
-STATE_DIR = Path("research/data/snomedgraph/qdrant_snomed_terms")
+STATE_DIR = Path("research/data/snomedgraph/qdrant_state__{COLLECTION}")
 STATE_DIR.mkdir(parents=True, exist_ok=True)
 PROGRESS_PATH = STATE_DIR / "progress.json"
 META_PATH = STATE_DIR / "meta.json"
@@ -360,7 +360,7 @@ if __name__ == "__main__":
     main()
 
     
-#python research/scripts/concept_mapping/index_qdrant.py
+#python research/scripts/concept_mapping/index_qdrant_snomed.py
 
 
 ##docker settings
