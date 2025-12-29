@@ -17,6 +17,9 @@ research/results/
 research/models/
 # notebooks checkpoints
 .ipynb_checkpoints/
+research/results/finetuned/
+results/finetuned-ner/
+
 
 
 # vscode
