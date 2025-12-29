@@ -13,11 +13,12 @@ research/data/
 data/
 datasets/
 scratch/
-qdrant_storage/
-research/models/
-research/results/
 # notebooks checkpoints
 .ipynb_checkpoints/
+research/results/finetuned/
+results/finetuned-ner/
+
+
 
 # vscode
 .vscode/

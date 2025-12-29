@@ -1,0 +1,14 @@
+{
+  "num_val_notes": 21,
+  "num_val_entities": 5479,
+  "num_predictions": 5590,
+  "char_precision": 0.8641746139787627,
+  "char_recall": 0.8626550367997884,
+  "char_f1": 0.8593665110476572,
+  "char_iou": 0.755536272536801,
+  "span_exact_precision": 0.7632150528645466,
+  "span_exact_recall": 0.78632374529155,
+  "span_exact_f1": 0.7706247300853697,
+  "span_partial_precision": 0.8952676527059543,
+  "span_partial_recall": 0.9229755969013334
+}
