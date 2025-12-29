@@ -9,16 +9,19 @@ from typing import List, Dict, Any, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+import re
 import torch
 import torch.nn.functional as F
 from qdrant_client import QdrantClient
 from transformers import AutoTokenizer, AutoModel
+from qdrant_client.models import SearchParams
 
 # -----------------------------
 # CONFIG
 # -----------------------------
-NOTES_PATH = Path("research/data/mimic-iv_notes_training_set.csv")
-ANN_PATH   = Path("research/data/train_annotations_cleaned.csv")
+NOTES_PATH = Path(os.environ.get("NOTES_PATH", "research/data/mimic-iv_notes_training_set.csv"))
+ANN_PATH   = Path(os.environ.get("ANN_PATH",   "research/data/train_annotations_cleaned.csv"))
+
 # ANN_PATH   = Path("research/data/train_annotations.csv")
 
 
@@ -177,6 +180,7 @@ def main():
                 query=vec.tolist(),
                 limit=args.topN_terms,
                 with_payload=True,
+                search_params=SearchParams(hnsw_ef=256, exact=True),
             )
             # Handle different response formats (list of tuples vs ScoredPoint objects)
             if hasattr(result, 'points'):
@@ -206,7 +210,7 @@ def main():
             torch.cuda.empty_cache()
 
     # Metrics
-    Ks = [1, 5, 10, 20, 50, 100, 5000]
+    Ks = [1, 5, 10, 20, 50, 100, 500]
     print("\nRecall@K (concept collapsed):")
     for k in Ks:
         print(f"  Recall@{k}: {recall_at_k(ranks, k):.4f}")
@@ -232,14 +236,22 @@ if __name__ == "__main__":
 #   --topN_terms 500
 
 
-# # SNOMED-only
+# SNOMED-only
 # export QDRANT_COLLECTION=snomed_terms_sapbert
 # python research/scripts/concept_mapping/cm_no_surfaceforms/eval_qdrant.py \
-#   --n 2000 --topN_terms 500 --topK_concepts 100 --max-len 128
+#   --n 2000 --topN_terms 2000 --topK_concepts 500 --max-len 128
 
 # # Augmented v2
 # export QDRANT_COLLECTION=snomed_terms_sapbert_augmented_v2
 # python research/scripts/concept_mapping/cm_no_surfaceforms/eval_qdrant.py \
-#   --n 2000 --topN_terms 500 --topK_concepts 100 --max-len 128
+#   --n 2000 --topN_terms 2000 --topK_concepts 500 --max-len 128
 
 #http://localhost:6333/dashboard #to view Qdb
+
+
+#to use test data
+# export QDRANT_COLLECTION=snomed_terms_sapbert_augmented_v2
+# export ANN_PATH="research/data/test_annotations.csv"
+# export NOTES_PATH="research/data/mimic-iv_notes_test_set.csv"
+# python research/scripts/concept_mapping/cm_no_surfaceforms/eval_qdrant.py \
+#   --n 2000 --topN_terms 2000 --topK_concepts 500 --max-len 128
