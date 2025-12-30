@@ -13,6 +13,10 @@ research/data/
 data/
 datasets/
 scratch/
+research/models/
+research/results/
+qdrant_storage/
+
 # notebooks checkpoints
 .ipynb_checkpoints/
 research/results/finetuned/

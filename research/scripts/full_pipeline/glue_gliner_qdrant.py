@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import os
+import re
+import json
+from pathlib import Path
+from typing import List, Dict, Any, Optional
+
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn.functional as F
+from transformers import AutoTokenizer, AutoModel
+from qdrant_client import QdrantClient
+from qdrant_client.models import SearchParams
+
+from gliner import GLiNER
+
+# -----------------------------
+# CONFIG
+# -----------------------------
+NOTES_PATH = Path(os.environ.get("NOTES_PATH", "research/data/mimic-iv_notes_test_set.csv"))
+OUT_PATH   = Path(os.environ.get("OUT_PATH", "research/results/pred_linked.csv"))
+
+GLINER_MODEL_DIR = os.environ.get("GLINER_MODEL_DIR", "research/models/gliner_model_output/final_model")
+ENTITY_TYPES_PATH = os.environ.get("ENTITY_TYPES_PATH", str(Path(GLINER_MODEL_DIR) / "entity_types.json"))
+GLINER_THRESHOLD = float(os.environ.get("GLINER_THRESHOLD", "0.5"))
+
+QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
+QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY")
+COLLECTION = os.environ.get("QDRANT_COLLECTION", "snomed_terms_sapbert")
+
+SAPBERT_MODEL = os.environ.get("SAPBERT_MODEL", "cambridgeltl/SapBERT-from-PubMedBERT-fulltext")
+MAX_LEN = int(os.environ.get("MAX_LEN", "64"))
+TOPN_TERMS = int(os.environ.get("TOPN_TERMS", "200"))
+TOPK_CONCEPTS = int(os.environ.get("TOPK_CONCEPTS", "20"))
+
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+# -----------------------------
+# QDRANT + EMBEDDING
+# -----------------------------
+def connect_qdrant() -> QdrantClient:
+    if QDRANT_API_KEY:
+        return QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=180)
+    return QdrantClient(url=QDRANT_URL, timeout=180)
+
+@torch.inference_mode()
+def embed_batch(tok, mdl, texts: List[str], device: str, max_len: int) -> np.ndarray:
+    batch = tok(
+        texts,
+        padding=True,
+        truncation=True,
+        max_length=max_len,
+        return_tensors="pt",
+    ).to(device)
+    out = mdl(**batch)
+    v = out.last_hidden_state[:, 0]
+    v = F.normalize(v, p=2, dim=1)
+    return v.detach().cpu().numpy().astype(np.float32)
+
+def collapse_hits_to_concepts(hits, topK_concepts: int) -> List[str]:
+    best: Dict[str, float] = {}
+    for h in hits:
+        p = getattr(h, "payload", None) or {}
+        s = float(getattr(h, "score", 0.0))
+        cid = p.get("concept_id") if isinstance(p, dict) else None
+        if not cid:
+            continue
+        if (cid not in best) or (s > best[cid]):
+            best[cid] = s
+    ranked = sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:topK_concepts]
+    return [cid for cid, _ in ranked]
+
+# -----------------------------
+# SMALL HELPERS
+# -----------------------------
+_ws_re = re.compile(r"\s+")
+def normalize_mention(m: str) -> str:
+    m = m.strip()
+    m = _ws_re.sub(" ", m)
+    return m
+
+def prune_overlapping_spans(preds: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Greedy non-overlap pruning using:
+      - higher score
+      - longer span
+      - earlier start
+    """
+    def key(p):
+        s = float(p.get("score", 0.0))
+        st = int(p["start"]); en = int(p["end"])
+        return (-s, -(en - st), st)
+
+    preds = sorted(preds, key=key)
+    chosen = []
+    occupied = set()
+    for p in preds:
+        st = int(p["start"]); en = int(p["end"])  # end exclusive
+        if st >= en:
+            continue
+        if any(i in occupied for i in range(st, en)):
+            continue
+        chosen.append(p)
+        for i in range(st, en):
+            occupied.add(i)
+    chosen.sort(key=lambda p: (int(p["start"]), int(p["end"])))
+    return chosen
+
+def chunk_text_char_windows(text: str, max_chars: int = 8000, overlap: int = 800) -> List[tuple[int,int,str]]:
+    """
+    Returns list of (chunk_start, chunk_end, chunk_text).
+    Choose max_chars so GLiNER doesn't truncate internally.
+    """
+    n = len(text)
+    out = []
+    step = max_chars - overlap
+    s = 0
+    while s < n:
+        e = min(s + max_chars, n)
+        out.append((s, e, text[s:e]))
+        if e == n:
+            break
+        s += step
+    return out
+
+
+# -----------------------------
+# MAIN PIPELINE
+# -----------------------------
+def main():
+    print(f"Device: {DEVICE}")
+
+    notes = pd.read_csv(NOTES_PATH)
+    assert "note_id" in notes.columns and "text" in notes.columns
+
+    # Stage 1: GLiNER
+    gliner = GLiNER.from_pretrained(GLINER_MODEL_DIR)
+    gliner.eval()
+    if DEVICE == "cuda":
+        gliner.to("cuda")
+
+    with open(ENTITY_TYPES_PATH, "r", encoding="utf-8") as f:
+        labels = json.load(f)
+
+    # Stage 2: SapBERT + Qdrant
+    client = connect_qdrant()
+    tok = AutoTokenizer.from_pretrained(SAPBERT_MODEL)
+    mdl = AutoModel.from_pretrained(SAPBERT_MODEL).to(DEVICE).eval()
+
+    rows = []
+
+    for _, r in notes.iterrows():
+        note_id = str(r["note_id"])
+        text = r["text"]
+        if not isinstance(text, str) or not text.strip():
+            continue
+
+        # ---- Stage 1: detect mentions with chunking (char offsets)
+        all_preds: List[Dict[str, Any]] = []
+
+        # choose chunk sizes so GLiNER doesn't hit its internal truncation
+        # start conservative; increase max_chars if no truncation warnings
+        for c_start, c_end, c_text in chunk_text_char_windows(text, max_chars=8000, overlap=800):
+            preds_chunk = gliner.predict_entities(c_text, labels=labels, threshold=GLINER_THRESHOLD)
+
+            # convert chunk-local spans -> note-global spans
+            for p in preds_chunk:
+                if "start" not in p or "end" not in p:
+                    continue
+                p2 = dict(p)
+                p2["start"] = int(p["start"]) + c_start
+                p2["end"]   = int(p["end"]) + c_start  # keep exclusive
+                all_preds.append(p2)
+
+        # prune overlaps across the whole note (important because of chunk overlap)
+        preds = prune_overlapping_spans(all_preds)
+
+        if not preds:
+            continue
+
+
+        # collect mentions for batch embedding
+        mentions = []
+        meta = []
+        for p in preds:
+            st = int(p["start"]); en = int(p["end"])
+            mention = normalize_mention(text[st:en])
+            if not mention:
+                continue
+            mentions.append(mention)
+            meta.append((p, mention))
+
+        if not mentions:
+            continue
+
+        # ---- Stage 2: embed mention strings + query qdrant
+        vecs = embed_batch(tok, mdl, mentions, DEVICE, MAX_LEN)
+
+        for (p, mention), vec in zip(meta, vecs):
+            result = client.query_points(
+                collection_name=COLLECTION,
+                query=vec.tolist(),
+                limit=TOPN_TERMS,
+                with_payload=True,
+                search_params=SearchParams(hnsw_ef=256, exact=True),
+            )
+            hits = result.points if hasattr(result, "points") else result
+            cands = collapse_hits_to_concepts(hits, TOPK_CONCEPTS)
+            top1 = cands[0] if cands else None
+
+            rows.append({
+                "note_id": note_id,
+                "start": int(p["start"]),
+                "end": int(p["end"]),              # end exclusive; change if challenge expects inclusive
+                "mention": mention,
+                "graph_type": str(p["label"]),
+                "mention_score": float(p.get("score", 0.0)),
+                "concept_id": top1,
+                "concept_candidates": "|".join(cands),  # optional
+            })
+
+    out = pd.DataFrame(rows)
+    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(OUT_PATH, index=False)
+    print(f"Wrote: {OUT_PATH}  rows={len(out):,}")
+
+if __name__ == "__main__":
+    main()
+
+
+# export QDRANT_URL="http://localhost:6333"
+# export QDRANT_COLLECTION="snomed_terms_sapbert_augmented_v2"   # or whichever you loaded
+# export SAPBERT_MODEL="cambridgeltl/SapBERT-from-PubMedBERT-fulltext"
+
+# python research/scripts/full_pipeline/glue_gliner_qdrant.py \
+#   --model_dir research/models/gliner_model_output/final_model \
+#   --notes_csv research/data/mimic-iv_notes_test_set.csv \
+#   --entity_types research/data/gliner_data/entity_types.json \
+#   --out_json research/results/predictions_linked.json \
+#   --topN_terms 2000 \
+#   --topK_concepts 500
