@@ -14,6 +14,60 @@ Output:
 import sys, os
 import pandas as pd
 import re
+import argparse
+
+def parse_args():
+    p = argparse.ArgumentParser(
+        description="Extract SNOMED concept types from a serialized graph and merge into annotations CSV."
+    )
+
+    # Either choose a split (train/test) OR pass a specific annotations file path
+    p.add_argument(
+        "--split",
+        choices=["train", "test"],
+        default="train",
+        help="Which dataset split to run on. Used to build default input/output paths.",
+    )
+    p.add_argument(
+        "--annotations",
+        default=None,
+        help="Path to annotations CSV. If provided, overrides --split default annotations path.",
+    )
+
+    # Graph file (usually constant)
+    p.add_argument(
+        "--graph",
+        default="research/data/snomedgraph/full_concept_graph.gml",
+        help="Path to serialized SNOMED graph file (.gml).",
+    )
+
+    # Optional explicit outputs. If not provided, will be derived from split.
+    p.add_argument("--out-annotations", default=None, help="Output CSV for annotations_with_types.")
+    p.add_argument("--out-mapping", default=None, help="Output CSV for concept_type_mapping.")
+    p.add_argument("--out-cleaned", default=None, help="Output CSV for cleaned annotations.")
+    p.add_argument("--out-inactive", default=None, help="Output CSV for inactive concept ids.")
+    p.add_argument("--out-inactive-unique", default=None, help="Output CSV for unique inactive concept ids.")
+
+    return p.parse_args()
+
+
+args = parse_args()
+
+# ---------------------------------------------------------------------------
+#if you run with no args, it's train paths.
+# ---------------------------------------------------------------------------
+split = args.split
+
+ANNOTATIONS_FILE = args.annotations or f"research/data/{split}_annotations.csv"
+GRAPH_FILE = args.graph
+
+OUTPUT_ANNOTATIONS = args.out_annotations or f"research/data/{split}_annotations_with_types.csv"
+OUTPUT_MAPPING = args.out_mapping or "research/data/concept_type_mapping.csv"
+
+CLEANED_OUTPUT = args.out_cleaned or f"research/data/{split}_annotations_cleaned.csv"
+INACTIVE_OUTPUT = args.out_inactive or f"research/data/{split}_inactive_concept_ids.csv"
+UNIQUE_INACTIVE_OUTPUT = args.out_inactive_unique or f"research/data/{split}_inactive_concept_ids_unique.csv"
+
 
 # Add path to research/scripts so we can import load_snomed_graph.py
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -22,13 +76,7 @@ sys.path.append(PARENT_DIR)
 
 from load_snomed_graph import load_snomed_from_serialized
 
-# ============================================================================
-# CONFIGURATION
-# ============================================================================
-ANNOTATIONS_FILE = "research/data/train_annotations.csv"
-OUTPUT_ANNOTATIONS = "research/data/train_annotations_with_types.csv"
-OUTPUT_MAPPING = "research/data/concept_type_mapping.csv"
-GRAPH_FILE = "research/data/snomedgraph/full_concept_graph.gml"
+
 
 # SNOMED hierarchy roots (same as in the other team’s code)
 BODY_ID = 123037004   # Body structure
@@ -45,12 +93,6 @@ def extract_semantic_tag(fsn: str):
     Extract the semantic tag from FSN (Fully Specified Name).
 
     FSN format: 'Term (semantic_tag)'
-
-    Examples:
-        'Myocardial infarction (disorder)' -> 'disorder'
-        'Structure of stylomastoid foramen (body structure)' -> 'body structure'
-        'Radiating chest pain (finding)' -> 'finding'
-        'Excision (procedure)' -> 'procedure'
     """
     if not fsn or not isinstance(fsn, str):
         return None
@@ -296,13 +338,6 @@ annotations_with_types.to_csv(OUTPUT_ANNOTATIONS, index=False)
 print(f"✓ Saved: {OUTPUT_ANNOTATIONS}")
 print(f"  ({len(annotations_with_types):,} rows)")
 
-# --------------------------------------------------------------------------
-# EXTRA OUTPUTS: cleaned annotations + inactive concept ids
-# --------------------------------------------------------------------------
-
-CLEANED_OUTPUT = "research/data/train_annotations_cleaned.csv"
-INACTIVE_OUTPUT = "research/data/train_inactive_concept_ids.csv"
-
 # Normalize "empty" graph_type values: treat "", "   " as missing (NaN)
 annotations_with_types["graph_type"] = (
     annotations_with_types["graph_type"]
@@ -332,7 +367,6 @@ print(f"✓ Saved: {INACTIVE_OUTPUT}  ({len(inactive_df):,} rows)")
 # --------------------------------------------------------------------------
 # UNIQUE inactive concept IDs
 # --------------------------------------------------------------------------
-UNIQUE_INACTIVE_OUTPUT = "research/data/train_inactive_concept_ids_unique.csv"
 
 unique_inactive_concepts = (
     inactive_df[["concept_id"]]
@@ -372,7 +406,7 @@ print("  - annotations_cleaned: annotations with inactive concept_ids removed")
 print("  - inactive_concept_ids: inactive concept ids")
 print("  - inactive_concept_ids_unique: unique list of inactive concept_id values")
 
-# which concept_ids are missing?
+# which concept_ids are missing
 none_ids = concept_type_df.loc[
     concept_type_df["graph_type"].isna(), "concept_id"
 ].unique()
@@ -380,3 +414,7 @@ none_ids = concept_type_df.loc[
 print("Number of missing concepts:", len(none_ids))
 print("First 20 missing concept_ids:", none_ids[:20])
 
+#clean train 
+# python research/scripts/mention_detection/clinical_ner_with_type/concept_type-extraction.py
+#clean test
+# python research/scripts/mention_detection/clinical_ner_with_type/concept_type-extraction.py --split test

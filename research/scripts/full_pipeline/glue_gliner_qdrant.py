@@ -21,7 +21,7 @@ from gliner import GLiNER
 # CONFIG
 # -----------------------------
 NOTES_PATH = Path(os.environ.get("NOTES_PATH", "research/data/mimic-iv_notes_test_set.csv"))
-OUT_PATH   = Path(os.environ.get("OUT_PATH", "research/results/pred_linked.csv"))
+OUT_PATH   = Path(os.environ.get("OUT_PATH", "research/results/concept_mapping/pred_linked.csv"))
 
 GLINER_MODEL_DIR = os.environ.get("GLINER_MODEL_DIR", "research/models/gliner_model_output/final_model")
 ENTITY_TYPES_PATH = os.environ.get("ENTITY_TYPES_PATH", str(Path(GLINER_MODEL_DIR) / "entity_types.json"))
@@ -32,7 +32,7 @@ QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY")
 COLLECTION = os.environ.get("QDRANT_COLLECTION", "snomed_terms_sapbert")
 
 SAPBERT_MODEL = os.environ.get("SAPBERT_MODEL", "cambridgeltl/SapBERT-from-PubMedBERT-fulltext")
-MAX_LEN = int(os.environ.get("MAX_LEN", "64"))
+MAX_LEN = max(1, int(os.environ.get("MAX_LEN", "64")))
 TOPN_TERMS = int(os.environ.get("TOPN_TERMS", "200"))
 TOPK_CONCEPTS = int(os.environ.get("TOPK_CONCEPTS", "20"))
 
@@ -214,7 +214,7 @@ def main():
             rows.append({
                 "note_id": note_id,
                 "start": int(p["start"]),
-                "end": int(p["end"]),              # end exclusive; change if challenge expects inclusive
+                "end": int(p["end"]),              # end exclusive
                 "mention": mention,
                 "graph_type": str(p["label"]),
                 "mention_score": float(p.get("score", 0.0)),
@@ -232,13 +232,18 @@ if __name__ == "__main__":
 
 
 # export QDRANT_URL="http://localhost:6333"
-# export QDRANT_COLLECTION="snomed_terms_sapbert_augmented_v2"   # or whichever you loaded
+# export QDRANT_COLLECTION="snomed_terms_sapbert_augmented_v2"
+
 # export SAPBERT_MODEL="cambridgeltl/SapBERT-from-PubMedBERT-fulltext"
 
-# python research/scripts/full_pipeline/glue_gliner_qdrant.py \
-#   --model_dir research/models/gliner_model_output/final_model \
-#   --notes_csv research/data/mimic-iv_notes_test_set.csv \
-#   --entity_types research/data/gliner_data/entity_types.json \
-#   --out_json research/results/predictions_linked.json \
-#   --topN_terms 2000 \
-#   --topK_concepts 500
+# export GLINER_MODEL_DIR="research/models/gliner_model_output/final_model"
+# export ENTITY_TYPES_PATH="research/data/gliner_data/entity_types.json"
+
+# export NOTES_PATH="research/data/mimic-iv_notes_test_set.csv"
+# export OUT_PATH="research/results/predictions_linked.csv"
+
+# export TOPN_TERMS=2000
+# export TOPK_CONCEPTS=500
+# export MAX_LEN=64
+# export GLINER_THRESHOLD=0.5
+# python research/scripts/full_pipeline/glue_gliner_qdrant.py

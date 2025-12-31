@@ -411,7 +411,7 @@ if __name__ == '__main__':
     parser.add_argument('--model', required=True, help='Fine-tuned model ID')
     parser.add_argument('--notes', required=True, help='Path to notes CSV')
     parser.add_argument('--annotations', required=True, help='Path to annotations CSV')
-    parser.add_argument('--val-ids', required=True, help='Path to val_note_ids.txt')
+    parser.add_argument('--val-ids', help='Optional path to val_note_ids.txt')
     parser.add_argument('--output', default='val_predictions.csv', help='Output file')
     parser.add_argument('--api-key', help='OpenAI API key')
     parser.add_argument('--quiet', action='store_true')
@@ -428,8 +428,13 @@ if __name__ == '__main__':
     
     print("Loading data...")
     notes_df, annotations_df = load_data(args.notes, args.annotations)
-    val_note_ids = load_note_ids(args.val_ids)
-    print(f"Loaded {len(notes_df)} notes, {len(val_note_ids)} validation IDs")
+    if args.val_ids:
+        val_note_ids = load_note_ids(args.val_ids)
+        print(f"Loaded {len(notes_df)} notes, {len(val_note_ids)} validation IDs")
+    else:
+        val_note_ids = set(notes_df['note_id'].astype(str))
+        print(f"Loaded {len(notes_df)} notes (NO val-ids provided → using all notes)")
+
     
     print(f"\nModel: {args.model}")
     model = ClinicalNERModel(args.model, args.api_key, output_format=args.format)
