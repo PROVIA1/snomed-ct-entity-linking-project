@@ -70,3 +70,7 @@ def main(
 
 if __name__ == "__main__":
     typer.run(main)
+
+# python research/scripts/evaluation.py \
+# research/results/concept_mapping/user_annotations_test_mention_predictions-v2-cleaned_top1.csv \
+# research/data/test_annotations.csv 

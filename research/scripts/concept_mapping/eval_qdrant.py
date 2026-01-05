@@ -63,6 +63,20 @@ def embed_batch(tok, mdl, texts: List[str], device: str, max_len: int) -> np.nda
 # -----------------------------
 # DATA
 # -----------------------------
+
+def clean_mention(text: str) -> Optional[str]:
+    if text is None:
+        return None
+    s = str(text)
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return None
+    if len(s) < 2:
+        return None
+    if len(s) > 200:
+        return None
+    return s
+
 def load_examples(n: Optional[int] = None, seed: int = 0) -> pd.DataFrame:
     notes = pd.read_csv(NOTES_PATH)
     ann = pd.read_csv(ANN_PATH)
@@ -76,10 +90,13 @@ def load_examples(n: Optional[int] = None, seed: int = 0) -> pd.DataFrame:
         except Exception:
             return ""
 
-    ann["mention"] = ann.apply(extract, axis=1).astype(str).str.strip()
+    ann["mention"] = ann.apply(extract, axis=1)
+    ann["mention"] = ann["mention"].apply(clean_mention)
+
     ann["concept_id"] = ann["concept_id"].astype(str)
 
-    ann = ann[ann["mention"] != ""].reset_index(drop=True)
+    ann = ann[ann["mention"].notna()].reset_index(drop=True)
+
 
     total = len(ann)
     if n is not None:

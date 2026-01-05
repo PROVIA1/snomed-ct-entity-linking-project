@@ -299,6 +299,25 @@ class ClinicalNERModel:
         
         return unique
 
+def clean_overlapping_spans(entities):
+    entities = sorted(
+        entities,
+        key=lambda e: (e["start"], -(e["end"] - e["start"]))
+    )
+
+    cleaned = []
+    for e in entities:
+        overlap = False
+        for c in cleaned:
+            if e["start"] < c["end"] and e["end"] > c["start"]:
+                overlap = True
+                break
+        if not overlap:
+            cleaned.append(e)
+
+    return cleaned
+
+
 
 def evaluate(
     model: ClinicalNERModel,
@@ -328,6 +347,8 @@ def evaluate(
     print(f"Evaluating on {len(val_notes)} validation notes "
           f"({len(val_annotations)} ground truth entities)")
     
+
+    
     all_char_metrics = []
     all_span_metrics = []
     all_predictions = []
@@ -346,6 +367,7 @@ def evaluate(
         
         # Predict
         pred_entities = model.predict_chunked(text, max_chars=chunk_size)
+        pred_entities = clean_overlapping_spans(pred_entities)
         
         # Metrics
         char_m = char_level_metrics(pred_entities, true_entities)

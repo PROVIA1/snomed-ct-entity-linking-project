@@ -18,6 +18,8 @@ No concept-correct@K bucket printouts.
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 import pandas as pd
+import argparse
+
 
 PRED_PATH = Path("research/results/concept_mapping/predictions_linked.csv")
 # GOLD_PATH = Path("research/data/test_annotations.csv")
@@ -47,10 +49,17 @@ def overlaps(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
 
 
 def main():
-    pred = pd.read_csv(PRED_PATH)
-    gold = pd.read_csv(GOLD_PATH)
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pred", required=True, help="Linked predictions CSV")
+    ap.add_argument("--gold", required=True, help="Gold annotations CSV")
+    args = ap.parse_args()
+
+    pred = pd.read_csv(Path(args.pred))
+    gold = pd.read_csv(Path(args.gold))
+
     # keep only needed columns from gold
     gold = gold[["note_id", "concept_id", "start", "end"]].copy()
+
 
     # normalize types
     pred["note_id"] = pred["note_id"].astype(str)
@@ -182,3 +191,7 @@ if __name__ == "__main__":
     main()
 
 # python research/scripts/full_pipeline/eval_topk.py
+
+# python research/scripts/full_pipeline/eval_topk.py \
+#   --pred research/results/finetuned/test_mention_predictions-v2-cleaned__linked.csv \
+#   --gold research/data/test_annotations_cleaned.csv
