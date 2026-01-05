@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from pathlib import Path
 import pandas as pd
+import re
 
 
 RF2_ROOT = Path(
@@ -9,7 +10,7 @@ RF2_ROOT = Path(
 )
 
 OUT_PATH = Path(
-    "research/data/snomedgraph/terms.parquet"
+    "research/data/snomedgraph/terms_with_mentions.parquet"
 )
 
 LANG = "en"
@@ -37,6 +38,11 @@ def find_description_file(rf2_root: Path) -> Path:
         if "full-en" in p.name.lower() or "_en_" in p.name.lower()
     ]
     return preferred[0] if preferred else desc_files[0]
+
+def extract_semantic_tag(term: str) -> str | None:
+    m = re.search(r"\(([^)]+)\)$", term)
+    return m.group(1).strip() if m else None
+
 
 
 # -----------------------------
@@ -92,6 +98,20 @@ def main():
     # Clean terms
     df["term"] = df["term"].astype(str).str.strip()
     df = df[df["term"] != ""]
+
+    # Extract semantic tag from FSN only
+    df["semantic_tag"] = None
+
+    is_fsn = df["desc_type_id"] == FSN_TYPE
+    df.loc[is_fsn, "semantic_tag"] = df.loc[is_fsn, "term"].apply(extract_semantic_tag)
+
+    # Propagate FSN semantic tag to all rows of the same concept
+    df["semantic_tag"] = (
+        df.groupby("concept_id")["semantic_tag"]
+        .transform(lambda x: x.dropna().iloc[0] if not x.dropna().empty else None)
+)
+
+
 
     # Drop duplicates
     df = df.drop_duplicates(subset=["concept_id", "term"])

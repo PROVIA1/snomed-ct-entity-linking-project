@@ -53,18 +53,72 @@ def embed_batch(tok, mdl, texts: List[str], device: str, max_len: int) -> np.nda
     v = F.normalize(v, p=2, dim=1)
     return v.detach().cpu().numpy().astype(np.float32)
 
-def collapse_hits_to_concepts(hits, topk: int) -> List[str]:
-    best: Dict[str, float] = {}
+def collapse_hits_to_concepts_scored(hits, topk: int, per_concept_terms: int = 5):
+    """
+    Collapse Qdrant term-level hits -> concept-level candidates using scores.
+
+    Concept score = max(hit.score) across terms for that concept.
+    Keeps best_term safely (never overwritten by None) and semantic_tag.
+    """
+    by_cid: Dict[str, Dict[str, Any]] = {}
+
     for h in hits:
         p = getattr(h, "payload", None) or {}
-        s = float(getattr(h, "score", 0.0))
-        cid = p.get("concept_id") if isinstance(p, dict) else None
+        if not isinstance(p, dict):
+            continue
+
+        cid = p.get("concept_id")
         if not cid:
             continue
-        if (cid not in best) or (s > best[cid]):
-            best[cid] = s
-    ranked = sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:topk]
-    return [cid for cid, _ in ranked]
+
+        score = float(getattr(h, "score", 0.0))
+        term = p.get("term")
+        semantic_tag = p.get("semantic_tag")
+
+        entry = by_cid.get(cid)
+        if entry is None:
+            entry = {
+                "concept_id": cid,
+                "concept_score": score,
+                "best_term": term if isinstance(term, str) and term else None,
+                "semantic_tag": semantic_tag,
+                "terms": [],              # list of (score, term)
+                "_seen_terms": set(),
+            }
+            by_cid[cid] = entry
+        else:
+            # update best score
+            if score > entry["concept_score"]:
+                entry["concept_score"] = score
+                # only overwrite best_term if the new one is valid
+                if isinstance(term, str) and term:
+                    entry["best_term"] = term
+
+            # fill semantic tag if missing
+            if entry.get("semantic_tag") is None and semantic_tag is not None:
+                entry["semantic_tag"] = semantic_tag
+
+        # collect a few top terms (dedup)
+        if isinstance(term, str) and term and term not in entry["_seen_terms"]:
+            entry["_seen_terms"].add(term)
+            entry["terms"].append((score, term))
+
+    # rank concepts by concept_score
+    ranked = sorted(
+        by_cid.values(),
+        key=lambda d: d["concept_score"],
+        reverse=True
+    )[:topk]
+
+    # keep top N terms per concept
+    for r in ranked:
+        r["terms"] = [
+            t for _, t in
+            sorted(r["terms"], key=lambda x: x[0], reverse=True)[:per_concept_terms]
+        ]
+        r.pop("_seen_terms", None)
+
+    return ranked
 
 # -----------------------------
 # MAIN
@@ -84,6 +138,7 @@ def main():
     ap.add_argument("--topn-terms", type=int, default=int(os.environ.get("TOPN_TERMS", "200")))
     ap.add_argument("--topk-concepts", type=int, default=int(os.environ.get("TOPK_CONCEPTS", "20")))
     ap.add_argument("--embed-batch", type=int, default=int(os.environ.get("EMBED_BATCH", "128")))
+    ap.add_argument("--terms-per-concept", type=int, default=5)
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -107,7 +162,7 @@ def main():
             s = int(row["start"]); e = int(row["end"])
             if s < 0 or e <= s or e > len(txt):
                 return None
-            return clean_mention(txt[s:e])  # <-- SAME cleaning as indexing
+            return clean_mention(txt[s:e])  
         except Exception:
             return None
 
@@ -138,17 +193,41 @@ def main():
                 search_params=SearchParams(hnsw_ef=256, exact=True),
             )
             hits = result.points if hasattr(result, "points") else result
-            cands = collapse_hits_to_concepts(hits, args.topk_concepts)
-            top1 = cands[0] if cands else None
+            ranked = collapse_hits_to_concepts_scored(
+                hits,
+                topk=args.topk_concepts,
+                per_concept_terms=args.terms_per_concept,
+            )
+            top1 = ranked[0]["concept_id"] if ranked else None
+            top1_score = ranked[0]["concept_score"] if ranked else None
+            top1_tag = ranked[0].get("semantic_tag") if ranked else None
+            top1_best_term = ranked[0].get("best_term") if ranked else None
+
+            # flatten candidates (you can keep JSON, but CSV-friendly is pipe+semicolon)
+            cand_ids = [r["concept_id"] for r in ranked]
+            cand_scores = [f"{r['concept_score']:.6f}" for r in ranked]
+            cand_tags = [str(r.get("semantic_tag") or "") for r in ranked]
+            cand_terms = [";".join(r.get("terms", [])) for r in ranked]
+
 
             out_rows.append({
                 "note_id": str(row["note_id"]),
                 "start": int(row["start"]),
                 "end": int(row["end"]),
                 "mention": row["mention"],
+
                 "concept_id": top1,
-                "concept_candidates": "|".join(cands),
+                "concept_score": top1_score,
+                "semantic_tag": top1_tag,
+                "best_term": top1_best_term,
+
+                "concept_candidates": "|".join(cand_ids),
+                "candidate_scores": "|".join(cand_scores),
+                "candidate_semantic_tags": "|".join(cand_tags),
+                "candidate_terms": "|".join(cand_terms),
+                
             })
+
 
         done = min(i + args.embed_batch, len(mentions))
         if done % (args.embed_batch * 10) == 0 or done == len(mentions):

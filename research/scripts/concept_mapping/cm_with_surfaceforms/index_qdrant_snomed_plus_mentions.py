@@ -231,7 +231,7 @@ def ensure_collection(client: QdrantClient, vector_size: int) -> None:
 
 def ensure_payload_indexes(client: QdrantClient) -> None:
     from qdrant_client.models import PayloadSchemaType
-    for field in ("concept_id", "desc_type_id", "source"):
+    for field in ("concept_id", "desc_type_id", "semantic_tag","source"):
         try:
             client.create_payload_index(
                 collection_name=COLLECTION,
@@ -342,9 +342,14 @@ def upsert_batch(client: QdrantClient, vectors: np.ndarray, batch_df: pd.DataFra
 
         pid = make_point_id(concept_id, term, desc_type_id, source)
 
+        semantic_tag = norm_optional(row.get("semantic_tag"))
         payload = {"concept_id": concept_id, "term": term, "source": source}
+        if semantic_tag is not None:
+            payload["semantic_tag"] = semantic_tag
         if desc_type_id is not None:
             payload["desc_type_id"] = desc_type_id
+
+
 
         points.append(PointStruct(id=pid, vector=vec.tolist(), payload=payload))
 
@@ -372,13 +377,30 @@ def main():
 
     df["source"] = "snomed"
 
+    # build concept-level table for semantic tag
+    concept_tags = (
+        df[["concept_id", "semantic_tag"]]
+        .dropna(subset=["semantic_tag"])
+        .drop_duplicates(subset=["concept_id"])
+    )
+
     # ---- Mentions -> extra synonym rows
     mentions = load_mentions_df()
+
+    # enrich mentions with semantic_tag (many mentions -> one concept tag)
+    mentions = mentions.merge(
+        concept_tags,
+        on="concept_id",
+        how="left",
+        validate="many_to_one",
+)
+
+
     # union (no note/span fields)
     all_df = pd.concat(
         [
-            df[["concept_id", "term", "desc_type_id", "source"]],
-            mentions[["concept_id", "term", "desc_type_id", "source"]],
+            df[["concept_id", "term", "desc_type_id","semantic_tag", "source"]],
+            mentions[["concept_id", "term", "desc_type_id", "semantic_tag", "source"]],
         ],
         ignore_index=True,
     )
@@ -475,5 +497,9 @@ if __name__ == "__main__":
 
 
 # export QDRANT_COLLECTION=snomed_terms_sapbert_augmented
+# export INDEX_VARIANT=augmented
+# python research/scripts/concept_mapping/cm_with_surfaceforms/index_qdrant_snomed_plus_mentions.py
+
+# export QDRANT_COLLECTION=snomed_terms_sapbert_augmented_v3
 # export INDEX_VARIANT=augmented
 # python research/scripts/concept_mapping/cm_with_surfaceforms/index_qdrant_snomed_plus_mentions.py

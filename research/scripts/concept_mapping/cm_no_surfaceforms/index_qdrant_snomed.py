@@ -26,14 +26,14 @@ from transformers import AutoModel, AutoTokenizer
 TERMS_PARQUET = Path("research/data/snomedgraph/terms.parquet")
 TERMS_CSV_FALLBACK = Path("research/data/snomedgraph/terms.csv")
 
-STATE_DIR = Path("research/data/snomedgraph/qdrant_state__{COLLECTION}")
-STATE_DIR.mkdir(parents=True, exist_ok=True)
-PROGRESS_PATH = STATE_DIR / "progress.json"
-META_PATH = STATE_DIR / "meta.json"
-
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
 QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY")
 COLLECTION = os.environ.get("QDRANT_COLLECTION", "snomed_terms_sapbert")
+
+STATE_DIR = Path(f"research/data/snomedgraph/qdrant_state__{COLLECTION}")
+STATE_DIR.mkdir(parents=True, exist_ok=True)
+PROGRESS_PATH = STATE_DIR / "progress.json"
+META_PATH = STATE_DIR / "meta.json"
 
 MODEL_NAME = os.environ.get("SAPBERT_MODEL", "cambridgeltl/SapBERT-from-PubMedBERT-fulltext")
 MAX_LEN = int(os.environ.get("MAX_LEN", "128"))
@@ -255,9 +255,16 @@ def upsert_batch(client: QdrantClient, vectors: np.ndarray, batch_df: pd.DataFra
 
         pid = make_point_id(concept_id, term, desc_type_id)
 
+        semantic_tag = norm_optional(row.get("semantic_tag"))
+
         payload = {"concept_id": concept_id, "term": term}
+
+        if semantic_tag is not None:
+            payload["semantic_tag"] = semantic_tag
+
         if has_desc and desc_type_id is not None:
-            payload["desc_type_id"] = desc_type_id  # OMIT if missing
+            payload["desc_type_id"] = desc_type_id
+
 
         points.append(PointStruct(id=pid, vector=vec.tolist(), payload=payload))
 

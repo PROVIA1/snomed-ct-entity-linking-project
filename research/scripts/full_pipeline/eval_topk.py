@@ -85,6 +85,8 @@ def main():
             pred_map[key] = cands
 
     ranks: List[Optional[int]] = []
+    ranks_exact_only: List[Optional[int]] = []   # NEW
+
     covered_exact = 0
 
     for g in gold.itertuples(index=False):
@@ -103,14 +105,29 @@ def main():
                 rnk = i
                 break
         ranks.append(rnk)
+        ranks_exact_only.append(rnk) 
 
     n = len(ranks)
+
 
     def recall_at_k(k: int) -> float:
         return sum(1 for r in ranks if r is not None and r <= k) / n if n else 0.0
 
     def mrr() -> float:
         return sum((1.0 / r) for r in ranks if r is not None and r > 0) / n if n else 0.0
+    
+    def recall_at_k_exact(k: int) -> float:
+        return (
+            sum(1 for r in ranks_exact_only if r is not None and r <= k) / len(ranks_exact_only)
+            if ranks_exact_only else 0.0
+        )
+
+    def mrr_exact() -> float:
+        return (
+            sum((1.0 / r) for r in ranks_exact_only if r is not None and r > 0) / len(ranks_exact_only)
+            if ranks_exact_only else 0.0
+        )
+
 
     print(f"Gold rows: {n:,}")
     print(
@@ -121,6 +138,13 @@ def main():
     for k in KS:
         print(f"Recall@{k}: {recall_at_k(k):.4f}")
     print(f"MRR: {mrr():.4f}")
+
+    print("\n=== Concept retrieval conditioned on EXACT-span coverage only ===")
+    print(f"Exact-covered rows: {covered_exact:,}")
+    for k in KS:
+        print(f"Recall@{k} | exact-span: {recall_at_k_exact(k):.4f}")
+    print(f"MRR | exact-span: {mrr_exact():.4f}")
+
 
     # -------------------------
     # PART 2: Stage-1 span-only diagnostics
@@ -177,6 +201,7 @@ def main():
                 break
         if not hit:
             pred_not_anywhere += 1
+    
 
     print("\n=== Stage-1 span-only summary ===")
     print(f"Gold annotations (total):      {gold_total:,}")
@@ -195,3 +220,4 @@ if __name__ == "__main__":
 # python research/scripts/full_pipeline/eval_topk.py \
 #   --pred research/results/finetuned/test_mention_predictions-v2-cleaned__linked.csv \
 #   --gold research/data/test_annotations_cleaned.csv
+

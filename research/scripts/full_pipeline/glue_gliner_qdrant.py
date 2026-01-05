@@ -76,11 +76,74 @@ def collapse_hits_to_concepts(hits, topK_concepts: int) -> List[str]:
 # -----------------------------
 # SMALL HELPERS
 # -----------------------------
+
+def tokenize_with_offsets(text: str):
+    tokens = []
+    offsets = []
+    i, n = 0, len(text)
+
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and not text[i].isspace():
+            i += 1
+        end = i
+        tokens.append(text[start:end])
+        offsets.append((start, end))
+    return tokens, offsets
+
 _ws_re = re.compile(r"\s+")
 def normalize_mention(m: str) -> str:
     m = m.strip()
     m = _ws_re.sub(" ", m)
     return m
+
+
+def is_token_boundary_span(st: int, en: int, starts_set, ends_set):
+    return st in starts_set and en in ends_set
+
+
+def closest_token_boundary_span(text: str, st: int, en: int, offsets, window_chars: int = 50):
+    """
+    Find the token span (token_i start -> token_j end) within a small char window
+    that best matches the current (st,en). Returns (new_st,new_en) or None.
+    """
+    n = len(offsets)
+    if n == 0:
+        return None
+
+    # candidate tokens whose offsets intersect local window around st/en
+    left = st - window_chars
+    right = en + window_chars
+
+    cand_idxs = [i for i, (ts, te) in enumerate(offsets) if te > left and ts < right]
+    if not cand_idxs:
+        return None
+
+    best = None
+    best_cost = 10**18
+
+    # keep it cheap: only consider spans up to, say, 12 tokens wide
+    for i in cand_idxs:
+        for j in cand_idxs:
+            if j < i:
+                continue
+            if (j - i) > 12:
+                continue
+            new_st = offsets[i][0]
+            new_en = offsets[j][1]
+
+            # cost = boundary distance + mild penalty for length blow-up
+            cost = abs(new_st - st) + abs(new_en - en) + 0.05 * abs((new_en - new_st) - (en - st))
+            if cost < best_cost:
+                best_cost = cost
+                best = (new_st, new_en)
+
+    return best
+
 
 def prune_overlapping_spans(preds: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
@@ -126,6 +189,60 @@ def chunk_text_char_windows(text: str, max_chars: int = 8000, overlap: int = 800
         s += step
     return out
 
+TRAIL_PUNCT = set(".,;:!?)]}>\"'")  # adjust if your gold includes some of these
+LEAD_PUNCT  = set("([<{\"'")        # optional
+
+
+
+def snap_span(text: str, st: int, en: int) -> tuple[int, int, str]:
+    """
+    Align offsets with the actual surface form:
+    - trims leading/trailing whitespace
+    - (optionally) trims leading/trailing punctuation
+    Returns (new_start, new_end, raw_mention).
+    """
+    if st >= en:
+        return st, en, ""
+
+    # trim leading whitespace
+    while st < en and text[st].isspace():
+        st += 1
+    # trim trailing whitespace
+    while en > st and text[en - 1].isspace():
+        en -= 1
+
+    # optional: trim leading punct (if your gold excludes it)
+    while st < en and text[st] in LEAD_PUNCT:
+        st += 1
+        while st < en and text[st].isspace():
+            st += 1
+
+    # trim trailing punct (common source of +2/+3 end drift)
+    while en > st and text[en - 1] in TRAIL_PUNCT:
+        en -= 1
+        while en > st and text[en - 1].isspace():
+            en -= 1
+
+    return st, en, text[st:en]
+
+def is_mid_word(text: str, st: int, en: int) -> bool:
+    # start inside an alnum run
+    if 0 < st < len(text) and text[st-1].isalnum() and text[st].isalnum():
+        return True
+    # end inside an alnum run
+    if 0 < en < len(text) and text[en-1].isalnum() and text[en].isalnum():
+        return True
+    return False
+
+def char_bigram_jaccard(a: str, b: str) -> float:
+    a = normalize_mention(a).lower()
+    b = normalize_mention(b).lower()
+    if not a or not b:
+        return 0.0
+    A = {a[i:i+2] for i in range(len(a)-1)} if len(a) > 1 else {a}
+    B = {b[i:i+2] for i in range(len(b)-1)} if len(b) > 1 else {b}
+    return len(A & B) / max(1, len(A | B))
+
 
 # -----------------------------
 # MAIN PIPELINE
@@ -161,19 +278,55 @@ def main():
         # ---- Stage 1: detect mentions with chunking (char offsets)
         all_preds: List[Dict[str, Any]] = []
 
-        # choose chunk sizes so GLiNER doesn't hit its internal truncation
-        # start conservative; increase max_chars if no truncation warnings
+        # compute token offsets once per note
+        tokens, offsets = tokenize_with_offsets(text)
+
         for c_start, c_end, c_text in chunk_text_char_windows(text, max_chars=8000, overlap=800):
             preds_chunk = gliner.predict_entities(c_text, labels=labels, threshold=GLINER_THRESHOLD)
+    
 
-            # convert chunk-local spans -> note-global spans
+
             for p in preds_chunk:
                 if "start" not in p or "end" not in p:
                     continue
+
+                st = int(p["start"]) + c_start
+                en = int(p["end"]) + c_start  # end exclusive
+
+                # 1) snap whitespace/punct and update offsets
+                orig_st, orig_en = st, en
+                st, en, raw = snap_span(text, st, en)
+                did_snap = (st != orig_st) or (en != orig_en)
+
+                if st >= en:
+                    continue
+
+
+                did_realign = False
+                orig_raw = raw
+
+                if offsets and is_mid_word(text, st, en):
+                    fixed = closest_token_boundary_span(text, st, en, offsets, window_chars=50)
+                    if fixed is not None:
+                        st2, en2 = fixed
+                        st2, en2, raw2 = snap_span(text, st2, en2)
+                        if st2 < en2 and (en2 - st2) <= 2.0 * (en - st):
+                            if char_bigram_jaccard(orig_raw, raw2) >= 0.6:
+                                st, en, raw = st2, en2, raw2
+                                did_realign = True
+
+
+
                 p2 = dict(p)
-                p2["start"] = int(p["start"]) + c_start
-                p2["end"]   = int(p["end"]) + c_start  # keep exclusive
+                p2["start"] = st
+                p2["end"] = en
+                p2["did_snap"] = did_snap
+                p2["did_realign"] = did_realign
+
                 all_preds.append(p2)
+
+
+
 
         # prune overlaps across the whole note (important because of chunk overlap)
         preds = prune_overlapping_spans(all_preds)
@@ -187,7 +340,9 @@ def main():
         meta = []
         for p in preds:
             st = int(p["start"]); en = int(p["end"])
-            mention = normalize_mention(text[st:en])
+            raw = text[st:en]                 # offsets already snapped
+            mention = normalize_mention(raw)  #  normalize for embedding
+
             if not mention:
                 continue
             mentions.append(mention)
@@ -219,7 +374,9 @@ def main():
                 "graph_type": str(p["label"]),
                 "mention_score": float(p.get("score", 0.0)),
                 "concept_id": top1,
-                "concept_candidates": "|".join(cands),  # optional
+                "concept_candidates": "|".join(cands), 
+                "did_snap": bool(p.get("did_snap", False)),
+                "did_realign": bool(p.get("did_realign", False)), # optional
             })
 
     out = pd.DataFrame(rows)
@@ -232,7 +389,7 @@ if __name__ == "__main__":
 
 
 # export QDRANT_URL="http://localhost:6333"
-# export QDRANT_COLLECTION="snomed_terms_sapbert_augmented_v2"
+# export QDRANT_COLLECTION="snomed_terms_sapbert_augmented_v3"
 
 # export SAPBERT_MODEL="cambridgeltl/SapBERT-from-PubMedBERT-fulltext"
 
@@ -240,7 +397,7 @@ if __name__ == "__main__":
 # export ENTITY_TYPES_PATH="research/data/gliner_data/entity_types.json"
 
 # export NOTES_PATH="research/data/mimic-iv_notes_test_set.csv"
-# export OUT_PATH="research/results/predictions_linked.csv"
+# export OUT_PATH="research/results/predictions_linked_2.csv"
 
 # export TOPN_TERMS=2000
 # export TOPK_CONCEPTS=500
