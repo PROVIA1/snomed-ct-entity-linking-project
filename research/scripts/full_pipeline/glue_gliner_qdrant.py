@@ -397,7 +397,7 @@ if __name__ == "__main__":
 # export ENTITY_TYPES_PATH="research/data/gliner_data/entity_types.json"
 
 # export NOTES_PATH="research/data/mimic-iv_notes_test_set.csv"
-# export OUT_PATH="research/results/predictions_linked_2.csv"
+# export OUT_PATH="research/results/concept_mapping/predictions_linked_2.csv"
 
 # export TOPN_TERMS=2000
 # export TOPK_CONCEPTS=500

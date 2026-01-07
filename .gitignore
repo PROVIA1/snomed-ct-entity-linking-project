@@ -21,6 +21,7 @@ qdrant_storage/
 .ipynb_checkpoints/
 research/results/finetuned/
 results/finetuned-ner/
+error_analysis/
 
 
 
