@@ -352,7 +352,18 @@ def main():
     parser.add_argument("--no-word-boundary", action="store_true")
     parser.add_argument("--hyphen-not-boundary", action="store_true",
                         help="Don't treat hyphen as boundary (for 'non-small-cell' etc)")
+    parser.add_argument("--eval-notes", type=str, default=None,
+                        help="Path to evaluation notes CSV (default: test set or train if test missing)")
+    parser.add_argument("--eval-ann", type=str, default=None,
+                        help="Path to evaluation annotations CSV")
+    parser.add_argument("--eval-on-train", action="store_true",
+                        help="Force evaluation on training data (for error analysis)")
+    parser.add_argument("--output-dir", type=str, default=None,
+                        help="Output directory (default: research/results/ahocorasick_output)")
     args = parser.parse_args()
+
+    # Set output directory
+    output_dir = Path(args.output_dir) if args.output_dir else OUTPUT_DIR
     
     print("\n" + "=" * 70)
     print("AHO-CORASICK SURFACE FORM SPOTTER (Stage 1)")
@@ -388,7 +399,19 @@ def main():
     spotter.build()
     
     # Choose eval set
-    if TEST_NOTES.exists():
+    if args.eval_on_train:
+        # Force evaluation on training data (for error analysis)
+        print(f"\nEvaluating on TRAINING data (--eval-on-train)")
+        eval_notes = train_notes
+        eval_ann = train_ann
+        prefix = "train"
+    elif args.eval_notes:
+        # Custom eval paths provided
+        print(f"\nUsing custom eval set: {args.eval_notes}")
+        eval_notes = pd.read_csv(args.eval_notes)
+        eval_ann = pd.read_csv(args.eval_ann) if args.eval_ann else None
+        prefix = "custom"
+    elif TEST_NOTES.exists():
         print(f"\nUsing test set: {TEST_NOTES}")
         eval_notes = pd.read_csv(TEST_NOTES)
         eval_ann = pd.read_csv(TEST_ANN) if TEST_ANN.exists() else None
@@ -398,7 +421,7 @@ def main():
         eval_notes = train_notes
         eval_ann = train_ann
         prefix = "train"
-    
+
     # Spot mentions
     print("\n" + "=" * 70)
     print("SPOTTING MENTIONS")
@@ -424,22 +447,22 @@ def main():
         eval_results = evaluate_spans(preds_df, eval_ann)
     
     # Save outputs
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
     
-    preds_path = OUTPUT_DIR / f"spotted_spans_{prefix}.csv"
+    preds_path = output_dir / f"spotted_spans_{prefix}.csv"
     preds_df.to_csv(preds_path, index=False)
     
-    forms_path = OUTPUT_DIR / "surface_forms_list.txt"
+    forms_path = output_dir / "surface_forms_list.txt"
     with open(forms_path, "w") as f:
         for form in sorted(surface_forms):
             f.write(form + "\n")
     
     stats = {"extraction": ext_stats, "evaluation": eval_results}
-    stats_path = OUTPUT_DIR / f"spotter_stats_{prefix}.json"
+    stats_path = output_dir / f"spotter_stats_{prefix}.json"
     with open(stats_path, "w") as f:
         json.dump(stats, f, indent=2)
     
-    print(f"\n\nOutputs saved to {OUTPUT_DIR}/")
+    print(f"\n\nOutputs saved to {output_dir}/")
     print("=" * 70)
     
     return spotter, preds_df, surface_forms
@@ -449,3 +472,14 @@ if __name__ == "__main__":
     main()
 
 # python research/scripts/rule_based_methods/ahocorasick_spotter.py
+# python research/scripts/rule_based_methods/ahocorasick_spotter.py --min-length 4
+
+# python research/scripts/rule_based_methods/ahocorasick_spotter.py \
+#    --min-length 2 \
+#    --hyphen-not-boundary
+
+
+# python research/scripts/rule_based_methods/ahocorasick_spotter.py \
+#     --eval-notes research/data/mimic-iv_notes_train_set.csv \
+#     --eval-ann research/data/training_annotations.csv \
+#     --output-dir research/results/ahocorasick_output/output_train
