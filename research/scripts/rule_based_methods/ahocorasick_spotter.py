@@ -480,6 +480,7 @@ if __name__ == "__main__":
 
 
 # python research/scripts/rule_based_methods/ahocorasick_spotter.py \
-#     --eval-notes research/data/mimic-iv_notes_train_set.csv \
-#     --eval-ann research/data/training_annotations.csv \
-#     --output-dir research/results/ahocorasick_output/output_train
+#     --eval-notes research/data/mimic-iv_notes_training_set.csv \
+#     --eval-ann research/data/train_annotations.csv \
+#     --output-dir research/results/ahocorasick_output/output_train \
+#       --min-length 2

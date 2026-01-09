@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import json
@@ -22,6 +23,8 @@ from gliner import GLiNER
 # -----------------------------
 NOTES_PATH = Path(os.environ.get("NOTES_PATH", "research/data/mimic-iv_notes_test_set.csv"))
 OUT_PATH   = Path(os.environ.get("OUT_PATH", "research/results/concept_mapping/pred_linked.csv"))
+STAGE1_OUT_PATH = Path(os.environ.get("STAGE1_OUT_PATH", "research/results/gliner_model_output/mentions_test.csv"))
+
 
 GLINER_MODEL_DIR = os.environ.get("GLINER_MODEL_DIR", "research/models/gliner_model_output/final_model")
 ENTITY_TYPES_PATH = os.environ.get("ENTITY_TYPES_PATH", str(Path(GLINER_MODEL_DIR) / "entity_types.json"))
@@ -244,29 +247,7 @@ def char_bigram_jaccard(a: str, b: str) -> float:
     return len(A & B) / max(1, len(A | B))
 
 
-# -----------------------------
-# MAIN PIPELINE
-# -----------------------------
-def main():
-    print(f"Device: {DEVICE}")
-
-    notes = pd.read_csv(NOTES_PATH)
-    assert "note_id" in notes.columns and "text" in notes.columns
-
-    # Stage 1: GLiNER
-    gliner = GLiNER.from_pretrained(GLINER_MODEL_DIR)
-    gliner.eval()
-    if DEVICE == "cuda":
-        gliner.to("cuda")
-
-    with open(ENTITY_TYPES_PATH, "r", encoding="utf-8") as f:
-        labels = json.load(f)
-
-    # Stage 2: SapBERT + Qdrant
-    client = connect_qdrant()
-    tok = AutoTokenizer.from_pretrained(SAPBERT_MODEL)
-    mdl = AutoModel.from_pretrained(SAPBERT_MODEL).to(DEVICE).eval()
-
+def run_stage1(notes: pd.DataFrame, gliner, labels) -> pd.DataFrame:
     rows = []
 
     for _, r in notes.iterrows():
@@ -275,114 +256,248 @@ def main():
         if not isinstance(text, str) or not text.strip():
             continue
 
-        # ---- Stage 1: detect mentions with chunking (char offsets)
-        all_preds: List[Dict[str, Any]] = []
+        all_preds = []
+        # tokens, offsets = tokenize_with_offsets(text)
 
-        # compute token offsets once per note
-        tokens, offsets = tokenize_with_offsets(text)
-
-        for c_start, c_end, c_text in chunk_text_char_windows(text, max_chars=8000, overlap=800):
-            preds_chunk = gliner.predict_entities(c_text, labels=labels, threshold=GLINER_THRESHOLD)
-    
-
-
+        for c_start, _, c_text in chunk_text_char_windows(text):
+            preds_chunk = gliner.predict_entities(
+                c_text, labels=labels, threshold=GLINER_THRESHOLD
+            )
             for p in preds_chunk:
-                if "start" not in p or "end" not in p:
-                    continue
-
                 st = int(p["start"]) + c_start
-                en = int(p["end"]) + c_start  # end exclusive
+                en = int(p["end"]) + c_start
+                st, en, _ = snap_span(text, st, en)
+                if st < en:
+                    all_preds.append({**p, "start": st, "end": en})
 
-                # 1) snap whitespace/punct and update offsets
-                orig_st, orig_en = st, en
-                st, en, raw = snap_span(text, st, en)
-                did_snap = (st != orig_st) or (en != orig_en)
-
-                if st >= en:
-                    continue
-
-
-                did_realign = False
-                orig_raw = raw
-
-                if offsets and is_mid_word(text, st, en):
-                    fixed = closest_token_boundary_span(text, st, en, offsets, window_chars=50)
-                    if fixed is not None:
-                        st2, en2 = fixed
-                        st2, en2, raw2 = snap_span(text, st2, en2)
-                        if st2 < en2 and (en2 - st2) <= 2.0 * (en - st):
-                            if char_bigram_jaccard(orig_raw, raw2) >= 0.6:
-                                st, en, raw = st2, en2, raw2
-                                did_realign = True
-
-
-
-                p2 = dict(p)
-                p2["start"] = st
-                p2["end"] = en
-                p2["did_snap"] = did_snap
-                p2["did_realign"] = did_realign
-
-                all_preds.append(p2)
-
-
-
-
-        # prune overlaps across the whole note (important because of chunk overlap)
         preds = prune_overlapping_spans(all_preds)
 
-        if not preds:
-            continue
-
-
-        # collect mentions for batch embedding
-        mentions = []
-        meta = []
         for p in preds:
-            st = int(p["start"]); en = int(p["end"])
-            raw = text[st:en]                 # offsets already snapped
-            mention = normalize_mention(raw)  #  normalize for embedding
+            st, en = p["start"], p["end"]
+            rows.append({
+                "note_id": note_id,
+                "start": st,
+                "end": en,
+                "mention": normalize_mention(text[st:en]),
+                "graph_type": p["label"],
+                "mention_score": p.get("score", 0.0),
+            })
 
-            if not mention:
-                continue
-            mentions.append(mention)
-            meta.append((p, mention))
+    return pd.DataFrame(rows)
 
-        if not mentions:
-            continue
 
-        # ---- Stage 2: embed mention strings + query qdrant
-        vecs = embed_batch(tok, mdl, mentions, DEVICE, MAX_LEN)
+def run_stage2(mentions, client, tok, mdl) -> pd.DataFrame:
+    rows = []
 
-        for (p, mention), vec in zip(meta, vecs):
-            result = client.query_points(
+    mentions_grouped = mentions.groupby("note_id")
+
+    for note_id, df in mentions_grouped:
+        texts = df["mention"].tolist()
+        vecs = embed_batch(tok, mdl, texts, DEVICE, MAX_LEN)
+
+        for (_, r), vec in zip(df.iterrows(), vecs):
+            hits = client.query_points(
                 collection_name=COLLECTION,
                 query=vec.tolist(),
                 limit=TOPN_TERMS,
                 with_payload=True,
-                search_params=SearchParams(hnsw_ef=256, exact=True),
-            )
-            hits = result.points if hasattr(result, "points") else result
+            ).points
             cands = collapse_hits_to_concepts(hits, TOPK_CONCEPTS)
-            top1 = cands[0] if cands else None
 
             rows.append({
-                "note_id": note_id,
-                "start": int(p["start"]),
-                "end": int(p["end"]),              # end exclusive
-                "mention": mention,
-                "graph_type": str(p["label"]),
-                "mention_score": float(p.get("score", 0.0)),
-                "concept_id": top1,
-                "concept_candidates": "|".join(cands), 
-                "did_snap": bool(p.get("did_snap", False)),
-                "did_realign": bool(p.get("did_realign", False)), # optional
+                **r.to_dict(),
+                "concept_id": cands[0] if cands else None,
+                "concept_candidates": "|".join(cands),
             })
 
-    out = pd.DataFrame(rows)
-    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    out.to_csv(OUT_PATH, index=False)
-    print(f"Wrote: {OUT_PATH}  rows={len(out):,}")
+    return pd.DataFrame(rows)
+
+
+
+
+# -----------------------------
+# MAIN PIPELINE
+# -----------------------------
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument(
+        "--mode",
+        choices=["stage1", "stage2", "full"],
+        default="full",
+        help="Which pipeline stages to run"
+    )
+    ap.add_argument("--mentions_csv", default=None,
+                    help="Input mentions CSV (required for stage2)")
+    ap.add_argument("--out_csv", default=None)
+    args = ap.parse_args()
+
+    print(f"Device: {DEVICE}")
+
+    notes = pd.read_csv(NOTES_PATH)
+    assert "note_id" in notes.columns and "text" in notes.columns
+
+    # Stage 1: GLiNER
+    gliner = None
+    if args.mode in ("stage1", "full"):
+        gliner = GLiNER.from_pretrained(GLINER_MODEL_DIR)
+        gliner.eval()
+        assert gliner is not None, "GLiNER failed to load"
+        if DEVICE == "cuda":
+            gliner.to("cuda")
+
+
+    with open(ENTITY_TYPES_PATH, "r", encoding="utf-8") as f:
+        labels = json.load(f)
+
+    # Stage 2: SapBERT + Qdrant
+    client = tok = mdl = None
+    if args.mode in ("stage2", "full"):
+        client = connect_qdrant()
+        tok = AutoTokenizer.from_pretrained(SAPBERT_MODEL)
+        mdl = AutoModel.from_pretrained(SAPBERT_MODEL).to(DEVICE).eval()
+        assert client is not None and tok is not None and mdl is not None
+        
+
+
+    if args.mode == "stage1":
+        out = run_stage1(notes, gliner, labels)
+
+
+    elif args.mode == "stage2":
+        if not args.mentions_csv:
+            raise ValueError("--mentions_csv is required for stage2")
+        mentions = pd.read_csv(args.mentions_csv)
+        out = run_stage2(mentions, client, tok, mdl)
+
+    else:  # full
+        mentions = run_stage1(notes, gliner, labels)
+        out = run_stage2(mentions, client, tok, mdl)
+
+    # rows = []
+
+    # for _, r in notes.iterrows():
+    #     note_id = str(r["note_id"])
+    #     text = r["text"]
+    #     if not isinstance(text, str) or not text.strip():
+    #         continue
+
+    #     # ---- Stage 1: detect mentions with chunking (char offsets)
+    #     all_preds: List[Dict[str, Any]] = []
+
+    #     # compute token offsets once per note
+    #     tokens, offsets = tokenize_with_offsets(text)
+
+    #     for c_start, c_end, c_text in chunk_text_char_windows(text, max_chars=8000, overlap=800):
+    #         preds_chunk = gliner.predict_entities(c_text, labels=labels, threshold=GLINER_THRESHOLD)
+    
+
+
+    #         for p in preds_chunk:
+    #             if "start" not in p or "end" not in p:
+    #                 continue
+
+    #             st = int(p["start"]) + c_start
+    #             en = int(p["end"]) + c_start  # end exclusive
+
+    #             # 1) snap whitespace/punct and update offsets
+    #             orig_st, orig_en = st, en
+    #             st, en, raw = snap_span(text, st, en)
+    #             did_snap = (st != orig_st) or (en != orig_en)
+
+    #             if st >= en:
+    #                 continue
+
+
+    #             did_realign = False
+    #             orig_raw = raw
+
+    #             if offsets and is_mid_word(text, st, en):
+    #                 fixed = closest_token_boundary_span(text, st, en, offsets, window_chars=50)
+    #                 if fixed is not None:
+    #                     st2, en2 = fixed
+    #                     st2, en2, raw2 = snap_span(text, st2, en2)
+    #                     if st2 < en2 and (en2 - st2) <= 2.0 * (en - st):
+    #                         if char_bigram_jaccard(orig_raw, raw2) >= 0.6:
+    #                             st, en, raw = st2, en2, raw2
+    # #                             did_realign = True
+
+
+
+    #             p2 = dict(p)
+    #             p2["start"] = st
+    #             p2["end"] = en
+    #             p2["did_snap"] = did_snap
+    #             p2["did_realign"] = did_realign
+
+    #             all_preds.append(p2)
+
+
+
+
+        # # prune overlaps across the whole note (important because of chunk overlap)
+        # preds = prune_overlapping_spans(all_preds)
+
+        # if not preds:
+        #     continue
+
+
+        # # collect mentions for batch embedding
+        # mentions = []
+        # meta = []
+        # for p in preds:
+        #     st = int(p["start"]); en = int(p["end"])
+        #     raw = text[st:en]                 # offsets already snapped
+        #     mention = normalize_mention(raw)  #  normalize for embedding
+
+        #     if not mention:
+        #         continue
+        #     mentions.append(mention)
+        #     meta.append((p, mention))
+
+        # if not mentions:
+        #     continue
+
+        # # ---- Stage 2: embed mention strings + query qdrant
+        # vecs = embed_batch(tok, mdl, mentions, DEVICE, MAX_LEN)
+
+        # # for (p, mention), vec in zip(meta, vecs):
+        # #     result = client.query_points(
+        # #         collection_name=COLLECTION,
+        # #         query=vec.tolist(),
+        # #         limit=TOPN_TERMS,
+        # #         with_payload=True,
+        # #         search_params=SearchParams(hnsw_ef=256, exact=True),
+        # #     )
+        # #     hits = result.points if hasattr(result, "points") else result
+        # #     cands = collapse_hits_to_concepts(hits, TOPK_CONCEPTS)
+        # #     top1 = cands[0] if cands else None
+
+        # #     rows.append({
+        # #         "note_id": note_id,
+        # #         "start": int(p["start"]),
+        # #         "end": int(p["end"]),              # end exclusive
+        # #         "mention": mention,
+        # #         "graph_type": str(p["label"]),
+        # #         "mention_score": float(p.get("score", 0.0)),
+        # #         "concept_id": top1,
+        # #         "concept_candidates": "|".join(cands), 
+        # #         "did_snap": bool(p.get("did_snap", False)),
+        # #         "did_realign": bool(p.get("did_realign", False)), # optional
+        # #     })
+
+
+
+    if args.out_csv:
+        out_path = Path(args.out_csv)
+    else:
+        if args.mode == "stage1":
+            out_path = STAGE1_OUT_PATH
+        else:
+            out_path = OUT_PATH
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(out_path, index=False)
+    print(f"Wrote: {out_path} rows={len(out):,}")
 
 if __name__ == "__main__":
     main()

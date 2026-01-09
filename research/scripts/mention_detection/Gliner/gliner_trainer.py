@@ -213,8 +213,8 @@ def prepare_data(
     annotations_path: str,
     output_dir: str,
     seed: int = 42,
-    train_ratio: float = 0.8,
-    val_ratio: float = 0.1,
+    train_ratio: float = 0.95,
+    val_ratio: float = 0.05,
     trim_annotation_whitespace: bool = True,
     strict_span_mapping: bool = False,
     # chunk settings
@@ -507,7 +507,7 @@ def main():
     ANNOTATIONS_PATH = "research/data/train_annotations_with_types.csv"
 
     DATA_OUTPUT_DIR = "research/data/gliner_data"
-    MODEL_OUTPUT_DIR = "research/models/gliner_model_output"
+    MODEL_OUTPUT_DIR = "research/models/gliner_model_output2"
 
     log_versions()
 
@@ -519,11 +519,13 @@ def main():
         annotations_path=ANNOTATIONS_PATH,
         output_dir=DATA_OUTPUT_DIR,
         seed=42,
-        train_ratio=0.8,
-        val_ratio=0.1,
+        # train_ratio=0.8,
+        # val_ratio=0.1,
+        train_ratio=0.95,
+        val_ratio=0.05,
         trim_annotation_whitespace=True,
         strict_span_mapping=False,
-        # chunking knobs (reduce max_tokens if you still OOM)
+        # chunking knobs 
         chunk_max_tokens=256,
         chunk_stride=128,
     )
