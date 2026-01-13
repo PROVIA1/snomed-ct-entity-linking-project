@@ -472,7 +472,7 @@ def train_model(
         args=training_args,
         train_dataset=JsonListDataset(train_data),
         eval_dataset=JsonListDataset(val_data),
-        tokenizer=tokenizer,            # (deprecated warning in transformers>=4.57; safe to ignore for now)
+        tokenizer=tokenizer,            
         data_collator=data_collator,
         callbacks=[EarlyStoppingCallback(early_stopping_patience=early_stopping_patience_epochs)],
     )
