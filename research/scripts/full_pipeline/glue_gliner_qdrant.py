@@ -519,3 +519,9 @@ if __name__ == "__main__":
 # export MAX_LEN=64
 # export GLINER_THRESHOLD=0.5
 # python research/scripts/full_pipeline/glue_gliner_qdrant.py
+
+
+# NOTES_PATH=research/data/mimic-iv_notes_training_set.csv \
+# python research/scripts/full_pipeline/glue_gliner_qdrant.py \
+#   --mode stage1 \
+#   --out_csv research/results/gliner_model_output/mentions_train.csv

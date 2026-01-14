@@ -12,7 +12,7 @@ class SpanMatch:
 
 
 class PatternSpotter:
-    """Catches spans that Aho-Corasick misses due to hyphen/boundary issues."""
+    """Catches spans that are misses due to hyphen/boundary issues."""
 
     def __init__(self):
         self._compile()

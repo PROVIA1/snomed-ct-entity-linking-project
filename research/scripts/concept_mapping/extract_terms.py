@@ -138,4 +138,4 @@ def main():
 if __name__ == "__main__":
     main()
 
-#python research/scripts/concept_mapping/extract_terms.py
+# python research/scripts/concept_mapping/extract_terms.py

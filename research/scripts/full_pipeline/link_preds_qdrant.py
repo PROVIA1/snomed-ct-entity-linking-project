@@ -244,12 +244,12 @@ if __name__ == "__main__":
 
 
 # export QDRANT_URL="http://localhost:6333"
-# export QDRANT_COLLECTION="snomed_terms_sapbert_augmented_v2"
+# export QDRANT_COLLECTION="snomed_terms_sapbert_augmented_v3"
 
 # python research/scripts/full_pipeline/link_preds_qdrant.py \
 #   --pred research/results/finetuned/test_mention_predictions-v2-cleaned.csv \
 #   --notes research/data/mimic-iv_notes_test_set.csv \
-#   --out  research/results/finetuned/test_mention_predictions-v2-cleaned__linked.csv \
+#   --out  research/results/finetuned/test_mention_predictions-v2-cleaned__linked_2.csv \
 #   --topn-terms 2000 \
 #   --topk-concepts 500 \
 #   --max-len 64 \

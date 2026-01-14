@@ -48,3 +48,7 @@ if __name__ == "__main__":
 # python research/scripts/full_pipeline/make_user_annotations.py \
 #   --in-path research/results/finetuned/test_mention_predictions-v2-cleaned__linked.csv \
 #   --out-path research/results/concept_mapping/user_annotations_test_mention_predictions-v2-cleaned_top1.csv
+
+# python research/scripts/full_pipeline/make_user_annotations.py \
+#   --in-path research/results/full_pipeline/merged_gliner_ensemble_mentions_test__linked.csv \
+#   --out-path research/results/concept_mapping/user_annotations_merged_gliner_ensemble_mentions_test_top1.csv

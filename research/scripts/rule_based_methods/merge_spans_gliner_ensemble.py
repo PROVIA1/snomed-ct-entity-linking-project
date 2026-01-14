@@ -6,8 +6,18 @@ Merge span predictions from multiple spotters (ensemble, GLiNER, etc.)
 import argparse
 from pathlib import Path
 from typing import List
-
 import pandas as pd
+
+
+def normalize_mention_column(df: pd.DataFrame, path: str) -> pd.DataFrame:
+    if "mention" in df.columns:
+        df["mention"] = df["mention"].fillna("").astype(str)
+    elif "text" in df.columns:
+        df["mention"] = df["text"].fillna("").astype(str)
+    else:
+        raise ValueError(f"{path} must contain either 'mention' or 'text' column")
+    return df
+
 
 
 def merge_spans(
@@ -105,27 +115,49 @@ def main():
     dfs = []
     for i, path in enumerate(args.inputs):
         df = pd.read_csv(path)
-        
+
         # Validate columns
         missing = required_cols - set(df.columns)
         if missing:
             raise ValueError(f"{path} missing columns: {missing}")
-        
+
+        # Normalize mention/text -> mention
+        df = normalize_mention_column(df, path)
+
+        empty = (df["mention"].str.strip().str.len() == 0).sum()
+        print(f"  Empty mentions: {empty}")
+
+        # Remove empty mentions
+        df = df[df["mention"].str.strip().str.len() > 0]
+
+
+
         # Add source if not present
         if "source" not in df.columns:
             source_name = Path(path).stem
             df["source"] = source_name
-        
+
         # Add rank for keep_first ordering
         df["__rank"] = i
-        
+
+        # Keep only what we need (+ __rank for strategy)
+        df = df[["note_id", "start", "end", "mention", "source", "__rank"]]
+
         print(f"  [{i}] {path}: {len(df):,} spans")
         dfs.append(df)
+
     
     total_before = sum(len(df) for df in dfs)
     
     # Merge
     merged = merge_spans(dfs, strategy=args.strategy)
+
+    # Final schema
+    if "__rank" in merged.columns:
+        merged = merged.drop(columns=["__rank"])
+
+    merged = merged[["note_id", "start", "end", "mention", "source"]]
+
     
     print(f"\nTotal input spans:  {total_before:,}")
     print(f"After merge:        {len(merged):,}")
@@ -161,7 +193,7 @@ if __name__ == "__main__":
 
 # # With evaluation
 # python research/scripts/rule_based_methods/merge_spans_gliner_ensemble.py \
-#     --inputs research/results/ahocorasick_output/ensemble_output_test/ensemble_spans_test.csv research/results/gliner_model_output/final_model_mentions_test.csv \
-#     --output research/results/gliner_model_output/merged_gliner_ensemble_mentions_test.csv \
+#     --inputs research/results/gliner_model_output/final_model_mentions_test.csv research/results/ahocorasick_output/ensemble_output_test/ensemble_spans_test.csv \
+#     --output research/results/gliner_model_output/merged_gliner_ensemble_mentions_test_v2.csv \
 #     --strategy keep_all \
 #     --eval-ann research/data/test_annotations.csv

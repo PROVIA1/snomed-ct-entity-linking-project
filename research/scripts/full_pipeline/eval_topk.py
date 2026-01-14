@@ -218,6 +218,10 @@ if __name__ == "__main__":
 # python research/scripts/full_pipeline/eval_topk.py
 
 # python research/scripts/full_pipeline/eval_topk.py \
-#   --pred research/results/finetuned/test_mention_predictions-v2-cleaned__linked.csv \
+#   --pred research/results/full_pipeline/merged_gliner_ensemble_mentions_test__hybrid_linked.csv \
 #   --gold research/data/test_annotations_cleaned.csv
 
+#  research/results/full_pipeline/merged_gliner_ensemble_mentions_test__linked.csv
+#research/results/full_pipeline/merged_gliner_ensemble_mentions_test__hybrid_linked.csv
+
+# 

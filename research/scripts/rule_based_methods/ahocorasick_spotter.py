@@ -483,4 +483,4 @@ if __name__ == "__main__":
 #     --eval-notes research/data/mimic-iv_notes_training_set.csv \
 #     --eval-ann research/data/train_annotations.csv \
 #     --output-dir research/results/ahocorasick_output/output_train \
-#       --min-length 2
+#     --min-length 2

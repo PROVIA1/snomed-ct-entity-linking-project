@@ -620,7 +620,7 @@ if __name__ == "__main__":
 
 # Index with hybrid vectors
     # 
-##version v1 doesnt save the bm25 encoder to disk
+##version v1 saves the bm25 encoder to disk
 # export QDRANT_COLLECTION=snomed_terms_sapbert_hybrid_dense_sparse
 # export QDRANT_COLLECTION=snomed_terms_sapbert_hybrid_dense_sparse_v1
 # python research/scripts/concept_mapping/cm_with_surfaceforms/index_qdrant_hybrid_dense_sparse.py
