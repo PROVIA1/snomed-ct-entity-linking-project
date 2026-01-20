@@ -7,12 +7,12 @@ import time
 from fastapi import APIRouter
 
 from snomed_ct_linker_api.models import (
+    ExtractBatchItem,
+    ExtractBatchRequest,
+    ExtractBatchResponse,
     ExtractRequest,
     ExtractResponse,
     LinkedEntity,
-    ExtractBatchRequest,
-    ExtractBatchResponse,
-    ExtractBatchItem,
 )
 
 router = APIRouter()

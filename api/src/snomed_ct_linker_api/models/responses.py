@@ -11,7 +11,9 @@ class ConceptCandidate(BaseModel):
     id: str = Field(..., description="SNOMED-CT concept ID")
     term: str = Field(..., description="Preferred term for the concept")
     score: float = Field(..., ge=0.0, le=1.0, description="Similarity score")
-    semantic_tag: str | None = Field(None, description="Semantic tag (e.g., 'finding', 'procedure')")
+    semantic_tag: str | None = Field(
+        None, description="Semantic tag (e.g., 'finding', 'procedure')"
+    )
 
 
 class LinkedEntity(BaseModel):

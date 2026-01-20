@@ -2,7 +2,6 @@
 FastAPI application entry point.
 """
 
-import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
@@ -10,8 +9,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from snomed_ct_linker_api.config import settings
-from snomed_ct_linker_api.routers import health, extract, mentions, link, concepts
-
+from snomed_ct_linker_api.routers import concepts, extract, health, link, mentions
 
 # Global thread pool for blocking model operations
 model_executor: ThreadPoolExecutor | None = None
