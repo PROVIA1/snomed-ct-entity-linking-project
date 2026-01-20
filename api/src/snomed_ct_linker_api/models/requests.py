@@ -118,3 +118,109 @@ class LinkRequest(BaseModel):
             ]
         }
     }
+
+
+# =============================================================================
+# Batch Request Models
+# =============================================================================
+
+
+class TextItem(BaseModel):
+    """A single text item in a batch request."""
+
+    id: str | None = Field(
+        default=None,
+        description="Optional client-provided ID to track this item in the response",
+    )
+    text: str = Field(
+        ...,
+        min_length=1,
+        max_length=100000,
+        description="Clinical text to process",
+    )
+
+
+class ExtractBatchRequest(BaseModel):
+    """Request body for the /extract/batch endpoint."""
+
+    items: list[TextItem] = Field(
+        ...,
+        min_length=1,
+        max_length=1000,
+        description="List of texts to process",
+    )
+    options: ExtractOptions = Field(
+        default_factory=ExtractOptions,
+        description="Processing options (applied to all items)",
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "items": [
+                        {"id": "note_1", "text": "Patient has chest pain."},
+                        {"id": "note_2", "text": "Diagnosed with diabetes mellitus."},
+                    ],
+                    "options": {"top_k_candidates": 5},
+                }
+            ]
+        }
+    }
+
+
+class MentionsBatchRequest(BaseModel):
+    """Request body for the /mentions/batch endpoint."""
+
+    items: list[TextItem] = Field(
+        ...,
+        min_length=1,
+        max_length=1000,
+        description="List of texts to process",
+    )
+    model: str = Field(
+        default="clinical_ner",
+        description="Model to use: 'clinical_ner', 'gliner', or 'ensemble'",
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "items": [
+                        {"id": "note_1", "text": "Patient has chest pain."},
+                        {"id": "note_2", "text": "Diagnosed with diabetes mellitus."},
+                    ],
+                    "model": "clinical_ner",
+                }
+            ]
+        }
+    }
+
+
+class LinkBatchRequest(BaseModel):
+    """Request body for the /link/batch endpoint."""
+
+    mentions: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=10000,
+        description="List of mention texts to link",
+    )
+    top_k: int = Field(
+        default=5,
+        ge=1,
+        le=100,
+        description="Number of candidate concepts per mention",
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "mentions": ["chest pain", "dyspnea", "diabetes mellitus", "hypertension"],
+                    "top_k": 5,
+                }
+            ]
+        }
+    }

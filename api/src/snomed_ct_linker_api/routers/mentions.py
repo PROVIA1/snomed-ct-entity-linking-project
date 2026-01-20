@@ -6,7 +6,14 @@ import time
 
 from fastapi import APIRouter
 
-from snomed_ct_linker_api.models import MentionsRequest, MentionsResponse, MentionSpan
+from snomed_ct_linker_api.models import (
+    MentionsRequest,
+    MentionsResponse,
+    MentionSpan,
+    MentionsBatchRequest,
+    MentionsBatchResponse,
+    MentionsBatchItem,
+)
 
 router = APIRouter()
 
@@ -35,5 +42,48 @@ async def detect_mentions(request: MentionsRequest) -> MentionsResponse:
 
     return MentionsResponse(
         mentions=mentions,
+        processing_time_ms=elapsed_ms,
+    )
+
+
+@router.post("/mentions/batch", response_model=MentionsBatchResponse)
+async def detect_mentions_batch(request: MentionsBatchRequest) -> MentionsBatchResponse:
+    """
+    Detect medical entity mentions in multiple clinical texts.
+
+    This is the batch version of /mentions. Use this when processing multiple
+    documents for better throughput.
+
+    Each item can have an optional `id` field that will be echoed back in the
+    response for easy tracking.
+    """
+    start_time = time.perf_counter()
+
+    # TODO: Implement batch mention detection
+    # 1. Get mention detector from app.state
+    # 2. Batch process all texts for efficient GPU utilization
+    # 3. Build response
+
+    results: list[MentionsBatchItem] = []
+    successful = 0
+    failed = 0
+
+    for item in request.items:
+        try:
+            # TODO: Process each item
+            mentions: list[MentionSpan] = []
+            results.append(MentionsBatchItem(id=item.id, mentions=mentions))
+            successful += 1
+        except Exception as e:
+            results.append(MentionsBatchItem(id=item.id, mentions=[], error=str(e)))
+            failed += 1
+
+    elapsed_ms = (time.perf_counter() - start_time) * 1000
+
+    return MentionsBatchResponse(
+        results=results,
+        total_items=len(request.items),
+        successful=successful,
+        failed=failed,
         processing_time_ms=elapsed_ms,
     )

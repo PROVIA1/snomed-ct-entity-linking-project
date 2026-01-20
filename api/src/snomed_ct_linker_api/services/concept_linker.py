@@ -71,9 +71,27 @@ class ConceptLinkerService:
         # service._qdrant_client = QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
         return service
 
-    def link(self, mentions: list[str], top_k: int = 5) -> list[LinkingResult]:
+    def link(self, mention: str, top_k: int = 5) -> LinkingResult:
         """
-        Link mentions to SNOMED-CT concepts (synchronous).
+        Link a single mention to SNOMED-CT concepts.
+
+        Args:
+            mention: Mention text to link
+            top_k: Number of candidates to return
+
+        Returns:
+            LinkingResult with ranked candidates
+
+        Note: This is a blocking call (embedding + Qdrant query).
+              Use run_in_executor when calling from async context.
+        """
+        # TODO: Implement linking
+        # Adapt from: research/scripts/full_pipeline/link_preds_qdrant.py
+        raise NotImplementedError("Linking not yet implemented")
+
+    def link_batch(self, mentions: list[str], top_k: int = 5) -> list[LinkingResult]:
+        """
+        Link multiple mentions to SNOMED-CT concepts.
 
         Args:
             mentions: List of mention texts to link
@@ -82,18 +100,15 @@ class ConceptLinkerService:
         Returns:
             List of LinkingResult objects with candidates
 
-        Note: This involves embedding (blocking) and Qdrant query.
-              For async context, use link_async() instead.
+        Note: Batches embedding and Qdrant queries for efficiency.
         """
-        # TODO: Implement synchronous linking
-        results: list[LinkingResult] = []
-        for mention in mentions:
-            results.append(LinkingResult(mention=mention, candidates=[]))
-        return results
+        # TODO: Implement batch linking
+        # Adapt from: research/scripts/full_pipeline/link_preds_qdrant.py
+        raise NotImplementedError("Batch linking not yet implemented")
 
-    async def link_async(self, mentions: list[str], top_k: int = 5) -> list[LinkingResult]:
+    async def link_batch_async(self, mentions: list[str], top_k: int = 5) -> list[LinkingResult]:
         """
-        Link mentions to SNOMED-CT concepts (asynchronous).
+        Link multiple mentions to SNOMED-CT concepts (async version).
 
         Args:
             mentions: List of mention texts to link
@@ -102,13 +117,9 @@ class ConceptLinkerService:
         Returns:
             List of LinkingResult objects with candidates
         """
-        # TODO: Implement async linking
-        # - Run embedding in executor
-        # - Use async Qdrant client for search
-        results: list[LinkingResult] = []
-        for mention in mentions:
-            results.append(LinkingResult(mention=mention, candidates=[]))
-        return results
+        # TODO: Implement async batch linking
+        # Run embedding in executor, use async Qdrant client
+        raise NotImplementedError("Async batch linking not yet implemented")
 
     @property
     def is_loaded(self) -> bool:

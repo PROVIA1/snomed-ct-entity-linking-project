@@ -95,3 +95,67 @@ class HealthResponse(BaseModel):
     models_loaded: list[str] = Field(default_factory=list, description="Loaded model names")
     qdrant_connected: bool = Field(..., description="Qdrant connection status")
     version: str = Field(..., description="API version")
+
+
+# =============================================================================
+# Batch Response Models
+# =============================================================================
+
+
+class ExtractBatchItem(BaseModel):
+    """A single result item in a batch extract response."""
+
+    id: str | None = Field(None, description="Client-provided ID (if given in request)")
+    entities: list[LinkedEntity] = Field(
+        default_factory=list,
+        description="Extracted and linked entities for this text",
+    )
+    error: str | None = Field(None, description="Error message if processing failed")
+
+
+class ExtractBatchResponse(BaseModel):
+    """Response from the /extract/batch endpoint."""
+
+    results: list[ExtractBatchItem] = Field(
+        default_factory=list,
+        description="Results for each input text",
+    )
+    total_items: int = Field(..., description="Total number of items processed")
+    successful: int = Field(..., description="Number of successfully processed items")
+    failed: int = Field(..., description="Number of failed items")
+    processing_time_ms: float = Field(..., description="Total processing time in milliseconds")
+
+
+class MentionsBatchItem(BaseModel):
+    """A single result item in a batch mentions response."""
+
+    id: str | None = Field(None, description="Client-provided ID (if given in request)")
+    mentions: list[MentionSpan] = Field(
+        default_factory=list,
+        description="Detected mention spans for this text",
+    )
+    error: str | None = Field(None, description="Error message if processing failed")
+
+
+class MentionsBatchResponse(BaseModel):
+    """Response from the /mentions/batch endpoint."""
+
+    results: list[MentionsBatchItem] = Field(
+        default_factory=list,
+        description="Results for each input text",
+    )
+    total_items: int = Field(..., description="Total number of items processed")
+    successful: int = Field(..., description="Number of successfully processed items")
+    failed: int = Field(..., description="Number of failed items")
+    processing_time_ms: float = Field(..., description="Total processing time in milliseconds")
+
+
+class LinkBatchResponse(BaseModel):
+    """Response from the /link/batch endpoint."""
+
+    results: list[LinkResult] = Field(
+        default_factory=list,
+        description="Linking results for each mention",
+    )
+    total_items: int = Field(..., description="Total number of mentions processed")
+    processing_time_ms: float = Field(..., description="Total processing time in milliseconds")

@@ -8,6 +8,11 @@ from snomed_ct_linker_api.models.requests import (
     LinkRequest,
     MentionInput,
     ExtractOptions,
+    # Batch requests
+    TextItem,
+    ExtractBatchRequest,
+    MentionsBatchRequest,
+    LinkBatchRequest,
 )
 from snomed_ct_linker_api.models.responses import (
     ExtractResponse,
@@ -18,6 +23,13 @@ from snomed_ct_linker_api.models.responses import (
     ConceptCandidate,
     ConceptDetail,
     HealthResponse,
+    LinkResult,
+    # Batch responses
+    ExtractBatchItem,
+    ExtractBatchResponse,
+    MentionsBatchItem,
+    MentionsBatchResponse,
+    LinkBatchResponse,
 )
 
 __all__ = [
@@ -27,6 +39,11 @@ __all__ = [
     "LinkRequest",
     "MentionInput",
     "ExtractOptions",
+    # Batch requests
+    "TextItem",
+    "ExtractBatchRequest",
+    "MentionsBatchRequest",
+    "LinkBatchRequest",
     # Responses
     "ExtractResponse",
     "MentionsResponse",
@@ -36,4 +53,11 @@ __all__ = [
     "ConceptCandidate",
     "ConceptDetail",
     "HealthResponse",
+    "LinkResult",
+    # Batch responses
+    "ExtractBatchItem",
+    "ExtractBatchResponse",
+    "MentionsBatchItem",
+    "MentionsBatchResponse",
+    "LinkBatchResponse",
 ]

@@ -80,6 +80,22 @@ class MentionDetectorService:
         mentions: list[DetectedMention] = []
         return mentions
 
+    def predict_batch(self, texts: list[str]) -> list[list[DetectedMention]]:
+        """
+        Detect medical mentions in multiple texts.
+
+        Args:
+            texts: List of clinical texts to process
+
+        Returns:
+            List of mention lists, one per input text
+
+        Note: Batches tokenization and model inference for efficiency.
+        """
+        # TODO: Implement batch prediction
+        # Adapt from: research/scripts/mention_detection/clinical_ner/inference_clinical_ner.py
+        raise NotImplementedError("Batch prediction not yet implemented")
+
     @property
     def is_loaded(self) -> bool:
         """Check if the model is loaded."""
