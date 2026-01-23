@@ -32,9 +32,8 @@ from transformers import AutoModel, AutoTokenizer
 # -----------------------------
 
 TERMS_PARQUET = Path("research/data/snomedgraph/terms.parquet")
-TERMS_CSV_FALLBACK = Path("research/data/snomedgraph/terms.csv")
 AUGMENTED_TERMS_PARQUET = Path(
-    "research/data/snomedgraph/terms_with_mentions.parquet"
+    "research/data/snomedgraph/terms_with_mention_indexed_output.parquet"
 )
 
 TRAIN_ANN_PATH = Path(os.environ.get("TRAIN_ANN_PATH", "research/data/train_annotations_cleaned.csv"))
@@ -178,11 +177,13 @@ class BM25SparseEncoder:
 # -----------------------------
 
 def load_terms_df() -> Tuple[pd.DataFrame, Path]:
-    if TERMS_PARQUET.exists():
-        return pd.read_parquet(TERMS_PARQUET), TERMS_PARQUET
-    if TERMS_CSV_FALLBACK.exists():
-        return pd.read_csv(TERMS_CSV_FALLBACK, dtype=str), TERMS_CSV_FALLBACK
-    raise FileNotFoundError(f"Could not find {TERMS_PARQUET} or {TERMS_CSV_FALLBACK}")
+    if not TERMS_PARQUET.exists():
+        raise FileNotFoundError(
+            f"Required terms file not found: {TERMS_PARQUET}\n"
+            "Run extract_terms.py to generate terms.parquet."
+        )
+    return pd.read_parquet(TERMS_PARQUET), TERMS_PARQUET
+
 
 
 def connect_qdrant() -> QdrantClient:
@@ -504,12 +505,10 @@ def main():
     print(f"Loaded SNOMED+mentions rows: {total:,} (snomed={len(df):,}, mentions={len(mentions):,})")
 
     # Save augmented terms
-    if not AUGMENTED_TERMS_PARQUET.exists():
-        AUGMENTED_TERMS_PARQUET.parent.mkdir(parents=True, exist_ok=True)
-        all_df.to_parquet(AUGMENTED_TERMS_PARQUET, index=False)
-        print(f"Saved augmented terms to: {AUGMENTED_TERMS_PARQUET}")
-    else:
-        print(f"Augmented terms parquet already exists: {AUGMENTED_TERMS_PARQUET}")
+    AUGMENTED_TERMS_PARQUET.parent.mkdir(parents=True, exist_ok=True)
+    all_df.to_parquet(AUGMENTED_TERMS_PARQUET, index=False)
+    print(f"Saved augmented terms to: {AUGMENTED_TERMS_PARQUET}")
+
 
     # Build BM25 sparse encoder
     print("\nBuilding BM25 sparse encoder...")
@@ -625,3 +624,5 @@ if __name__ == "__main__":
 # export QDRANT_COLLECTION=snomed_terms_sapbert_hybrid_dense_sparse_v1
 # python research/scripts/concept_mapping/cm_with_surfaceforms/index_qdrant_hybrid_dense_sparse.py
 
+# export QDRANT_COLLECTION=snomed_terms_sapbert_hybrid_dense_sparse_v2
+# python research/scripts/concept_mapping/cm_with_surfaceforms/index_qdrant_hybrid_dense_sparse.py

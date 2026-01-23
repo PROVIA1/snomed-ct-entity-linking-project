@@ -1,349 +1,358 @@
 #!/usr/bin/env python3
 """
-clean_spans.py
+Span cleaning and deduplication pipeline.
 
-Deterministic span cleaning only. No LLM.
+Steps:
+1) Remove exact duplicates (same note_id, start, end)
+2) Drop section header labels
+3) Drop spans overlapping section headers
+4) Drop spans in excluded sections (medication lists)
+5) Drop punctuation-only and anonymization artifacts
+6) Drop stopwords and digit-only mentions
+7) Apply blacklist filtering (from JSON file)
+8) Deduplicate overlapping spans using "longest wins" strategy
 
-Does ONLY the following:
-1) Drop exact section-header labels (based on header list).
-2) Drop candidates that overlap a section-header label span by >= HEADER_OVERLAP_FRACTION_DROP.
-3) Assign each span to a section and drop spans in EXCLUDE_SECTIONS.
-4) Drop punctuation/space-only and anonymization artifacts.
-5) Drop stopwords (NLTK English stopwords) and drop digit-only mentions (e.g., "2", "7", "12").
-6) Remove exact duplicates.
-
-Outputs TWO files:
-- --out_kept:  Kept rows, preserving ORIGINAL column names exactly + (optional) section column if enabled
-- --out_dropped: Dropped rows, preserving ORIGINAL column names exactly + drop_reason (+ optional section)
-
-
+Outputs:
+- out_kept: Cleaned spans
+- out_dropped: Dropped spans with reasons
 """
 
 import argparse
+import json
 import re
-from typing import Dict, List, Tuple
+from pathlib import Path
+from typing import Dict, List, Tuple, Optional, Set
 
 import pandas as pd
 
-# Stopwords via NLTK 
 try:
-    from nltk.corpus import stopwords 
+    from nltk.corpus import stopwords
+    STOPWORDS = set(stopwords.words("english"))
 except Exception as e:
     raise ImportError(
-        "NLTK is required for stopwords. Install with: pip install nltk\n"
-        "Then run once: python -c \"import nltk; nltk.download('stopwords')\""
+        "NLTK required. Install: pip install nltk\n"
+        "Then: python -c \"import nltk; nltk.download('stopwords')\""
     ) from e
 
 
-RAW_SECTION_HEADERS = [
-    "past medical history:",
-    "allergies:",
-    "history of present illness:",
-    "physical exam:",
-    "admission date:  discharge date:",
-    "attending:",
-    "major surgical or invasive procedure:",
-    "family history:",
-    "discharge disposition:",
-    "discharge condition:",
-    "discharge instructions:",
-    "name:  unit no:",
-    "social history:",
-    "chief complaint:",
-    "pertinent results:",
-    "discharge medications:",
-    "medications on admission:",
-    "___ on admission:",
-    "discharge diagnosis:",
-    "followup instructions:",
-    "brief hospital course:",
-    "facility:",
-    "impression:",
+# Section headers to detect in clinical notes
+SECTION_HEADERS = [
+    "past medical history:", "allergies:", "history of present illness:",
+    "physical exam:", "admission date:", "discharge date:", "attending:",
+    "major surgical or invasive procedure:", "family history:",
+    "discharge disposition:", "discharge condition:", "discharge instructions:",
+    "name:", "unit no:", "social history:", "chief complaint:",
+    "pertinent results:", "discharge medications:", "medications on admission:",
+    "___ on admission:", "discharge diagnosis:", "followup instructions:",
+    "brief hospital course:", "facility:", "impression:",
 ]
 
-HEADER_OVERLAP_FRACTION_DROP = 0.80
-
+# Sections to exclude (medication lists produce many false positives)
 EXCLUDE_SECTIONS = {
     "medications on admission:",
     "___ on admission:",
     "discharge medications:",
 }
 
+# Threshold for header overlap detection
+HEADER_OVERLAP_THRESHOLD = 0.80
+
+# Blacklist loaded from JSON at runtime
+_BLACKLIST: Optional[Set[str]] = None
+
+
+def load_blacklist(json_path: str) -> Set[str]:
+    """Load blacklist terms from JSON file."""
+    with open(json_path, 'r') as f:
+        data = json.load(f)
+    if isinstance(data, list):
+        return set(term.lower().strip() for term in data)
+    elif isinstance(data, dict) and 'blacklist' in data:
+        return set(term.lower().strip() for term in data['blacklist'])
+    else:
+        raise ValueError("Invalid blacklist format. Expected list or dict with 'blacklist' key.")
+
 
 def normalize(s: str) -> str:
+    """Normalize whitespace and lowercase."""
     return re.sub(r"\s+", " ", (s or "").strip().lower())
 
 
 def is_punct_or_space(s: str) -> bool:
+    """Check if string is only punctuation/whitespace."""
     s = (s or "").strip()
-    return (not s) or re.fullmatch(r"[\W_]+", s) is not None
+    return not s or re.fullmatch(r"[\W_]+", s) is not None
 
 
 def is_anon(s: str) -> bool:
+    """Check if string is an anonymization marker (e.g., ___)."""
     s = (s or "").strip()
     return "___" in s or re.fullmatch(r"_+", s) is not None
 
 
-STOPWORDS = set(stopwords.words("english"))
-
-
 def is_stopword(s: str) -> bool:
+    """Check if string is a stopword (alphabetic only)."""
     t = (s or "").strip().lower()
-    if not t:
-        return False
-    # Only treat pure alphabetic tokens as stopwords; keep abbreviations/mixed tokens.
-    if re.fullmatch(r"[a-z]+", t) is None:
+    if not t or re.fullmatch(r"[a-z]+", t) is None:
         return False
     return t in STOPWORDS
 
 
 def is_digits_only(s: str) -> bool:
-    t = (s or "").strip()
-    return re.fullmatch(r"\d+", t) is not None
+    """Check if string is only digits."""
+    return re.fullmatch(r"\d+", (s or "").strip()) is not None
 
 
-def _expand_headers(raw: List[str]) -> List[str]:
-    expanded = []
-    for h in raw:
-        h_norm = re.sub(r"\s+", " ", h.strip())
-        parts = re.split(r":\s{2,}", h_norm)
-        if len(parts) > 1:
-            rebuilt = []
-            for p in parts:
-                p = p.strip()
-                if not p:
-                    continue
-                if not p.endswith(":"):
-                    p = p + ":"
-                rebuilt.append(p)
-            expanded.extend(rebuilt if rebuilt else [h_norm])
-        else:
-            expanded.append(h_norm)
-
-    seen = set()
-    out = []
-    for h in expanded:
-        key = h.lower()
-        if key not in seen:
-            seen.add(key)
-            out.append(h)
-    return out
+def is_blacklisted(s: str) -> bool:
+    """Check if string is in the blacklist."""
+    if _BLACKLIST is None:
+        return False
+    return (s or "").strip().lower() in _BLACKLIST
 
 
-SECTION_HEADERS = _expand_headers(RAW_SECTION_HEADERS)
+def is_lab_value_pattern(s: str) -> bool:
+    """Check if string matches lab value patterns (e.g., Na-139, baso-0)."""
+    t = (s or "").strip().lower()
+    # word-number pattern
+    if re.fullmatch(r"[a-z]{2,10}-\d+\.?\d*", t):
+        return True
+    # word-word-number pattern
+    if re.fullmatch(r"[a-z]{1,6}-[a-z]{1,6}-\d+\.?\d*", t):
+        return True
+    return False
 
 
-def _header_to_pattern(h: str) -> str:
-    esc = re.escape(h.strip())
-    esc = esc.replace(r"\ ", r"\s+")
-    return esc
+def build_section_regex():
+    """Build regex pattern for section header detection."""
+    def header_to_pattern(h: str) -> str:
+        esc = re.escape(h.strip())
+        return esc.replace(r"\ ", r"\s+")
+
+    pattern = r"^\s*(?P<header>(" + "|".join(header_to_pattern(h) for h in SECTION_HEADERS) + r"))"
+    return re.compile(pattern, re.IGNORECASE | re.MULTILINE)
 
 
-SECTION_REGEX = re.compile(
-    r"^\s*(?P<header>(" + "|".join(_header_to_pattern(h) for h in SECTION_HEADERS) + r"))",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-HEADER_SET_WITH_COLON = {re.sub(r"\s+", " ", h.strip().lower()) for h in SECTION_HEADERS}
-HEADER_SET_NO_COLON = {h[:-1] if h.endswith(":") else h for h in HEADER_SET_WITH_COLON}
-
-EXCLUDE_SECTIONS_N = {normalize(s) for s in EXCLUDE_SECTIONS}
+SECTION_REGEX = build_section_regex()
+HEADER_SET = {normalize(h).rstrip(":") for h in SECTION_HEADERS}
+EXCLUDE_SECTIONS_NORM = {normalize(s) for s in EXCLUDE_SECTIONS}
 
 
-def candidate_is_header_label(candidate_text: str) -> bool:
-    t = normalize(candidate_text)
-    t = t[:-1] if t.endswith(":") else t
-    return t in HEADER_SET_NO_COLON
+def is_header_label(text: str) -> bool:
+    """Check if text matches a section header."""
+    t = normalize(text).rstrip(":")
+    return t in HEADER_SET
 
 
 def extract_section_hits(note_text: str) -> List[Tuple[int, int, str]]:
+    """Find all section header positions in note text."""
     hits = []
     for m in SECTION_REGEX.finditer(note_text):
         header = re.sub(r"\s+", " ", m.group("header").strip())
         hits.append((m.start(), m.end(), header))
-    hits.sort(key=lambda x: x[0])
-    return hits
+    return sorted(hits, key=lambda x: x[0])
 
 
 def build_section_spans(note_text: str, hits: List[Tuple[int, int, str]]) -> List[Tuple[int, int, str]]:
+    """Build section spans from header positions."""
     spans = []
-    for i, (s, _, name) in enumerate(hits):
+    for i, (start, _, name) in enumerate(hits):
         end = hits[i + 1][0] if i + 1 < len(hits) else len(note_text)
-        spans.append((s, end, name))
+        spans.append((start, end, name))
     return spans
 
 
-def section_for_offset(section_spans: List[Tuple[int, int, str]], offset: int) -> str:
-    for s, e, name in section_spans:
-        if s <= offset < e:
+def get_section(section_spans: List[Tuple[int, int, str]], offset: int) -> str:
+    """Get section name for a character offset."""
+    for start, end, name in section_spans:
+        if start <= offset < end:
             return name
     return "UNKNOWN"
 
 
-def overlap_len(a0: int, a1: int, b0: int, b1: int) -> int:
-    return max(0, min(a1, b1) - max(a0, b0))
-
-
-def candidate_overlaps_header_span_fraction(
-    section_hits: List[Tuple[int, int, str]],
-    cand_start: int,
-    cand_end: int,
-) -> float:
-    clen = max(0, cand_end - cand_start)
-    if clen == 0:
+def header_overlap_fraction(hits: List[Tuple[int, int, str]], start: int, end: int) -> float:
+    """Calculate fraction of span that overlaps with a header."""
+    span_len = max(0, end - start)
+    if span_len == 0:
         return 0.0
-    best = 0
-    for hs, he, _ in section_hits:
-        best = max(best, overlap_len(hs, he, cand_start, cand_end))
-    return best / clen
+    max_overlap = 0
+    for hs, he, _ in hits:
+        overlap = max(0, min(end, he) - max(start, hs))
+        max_overlap = max(max_overlap, overlap)
+    return max_overlap / span_len
 
 
 def pick_col(df: pd.DataFrame, preferred: List[str]) -> str:
+    """Find first matching column name from preferred list."""
     for c in preferred:
         if c in df.columns:
             return c
-    raise ValueError(f"Missing required column. Tried: {preferred}. Found: {list(df.columns)}")
+    raise ValueError(f"Missing column. Tried: {preferred}. Found: {list(df.columns)}")
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--pred", required=True, help="Predictions CSV (must include note_id,start,end,mention or text)")
-    ap.add_argument("--notes", required=True, help="Notes CSV (must include note_id and text)")
-    ap.add_argument("--out_kept", required=True, help="Output CSV for kept rows (original columns preserved)")
-    ap.add_argument("--out_dropped", required=True, help="Output CSV for dropped rows (original columns preserved)")
-    ap.add_argument(
-        "--include_section_column",
-        action="store_true",
-        help="If set, append a 'section' column to outputs. Otherwise outputs keep EXACT original columns.",
-    )
-    args = ap.parse_args()
-
-    preds = pd.read_csv(args.pred)
-    notes = pd.read_csv(args.notes)
-
-    note_id_col_pred = pick_col(preds, ["note_id"])
-    start_col = pick_col(preds, ["start", "begin"])
-    end_col = pick_col(preds, ["end", "stop"])
-    mention_col = pick_col(preds, ["mention", "text"])
-
-    note_id_col_notes = pick_col(notes, ["note_id"])
-    note_text_col = pick_col(notes, ["text"])
-
-    note_map = dict(zip(
-    notes[note_id_col_notes].astype(str),
-    notes[note_text_col]
-))
-
-
-    # Preserve exact original columns and order 
-    original_cols = list(preds.columns)
+def dedup_longest_wins(df: pd.DataFrame, note_col: str, start_col: str, end_col: str) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Deduplicate overlapping spans - longest span wins.
+    Returns (kept_df, dropped_df).
+    """
+    if df.empty:
+        return df, pd.DataFrame()
 
     kept_rows = []
     dropped_rows = []
-    skipped_bad_row = 0
-    skipped_missing_note = 0
 
+    for _, group in df.groupby(note_col):
+        spans = group.to_dict("records")
+        # Sort by length descending, then start position
+        spans.sort(key=lambda x: (-(int(x[end_col]) - int(x[start_col])), int(x[start_col])))
 
-    # Cache per note
-    cache_hits: Dict[int, List[Tuple[int, int, str]]] = {}
-    cache_spans: Dict[int, List[Tuple[int, int, str]]] = {}
+        kept_intervals = []
+        for span in spans:
+            s, e = int(span[start_col]), int(span[end_col])
 
-    def out_row(series_row: pd.Series, section: str = "") -> Dict:
-        d = {c: series_row[c] for c in original_cols}
-        if args.include_section_column:
-            d["section"] = section
-        return d
+            # Check overlap with kept spans
+            overlaps = any(s < ke and ks < e for ks, ke in kept_intervals)
 
-    for _, r in preds.iterrows():
-        try:
-            nid = str(r[note_id_col_pred])
-            s = int(r[start_col])
-            e = int(r[end_col])
-        except Exception:
-            skipped_bad_row += 1
-          
-            continue
-
-        note_text = note_map.get(nid)
-        if not isinstance(note_text, str) or not note_text:
-            skipped_missing_note += 1
-            continue
-
-        mention = "" if pd.isna(r[mention_col]) else str(r[mention_col])
-
-        if nid not in cache_hits:
-            hits = extract_section_hits(note_text)
-            cache_hits[nid] = hits
-            cache_spans[nid] = build_section_spans(note_text, hits)
-
-        hits = cache_hits[nid]
-        spans = cache_spans[nid]
-
-        # Determine section for exclusion (based on span start)
-        sec = section_for_offset(spans, s)
-        sec_n = normalize(sec)
-
-        # Drop rules 
-        if candidate_is_header_label(mention):
-            rr = out_row(r, sec)
-            rr["drop_reason"] = "HEADER_LABEL"
-            dropped_rows.append(rr)
-            continue
-
-        frac = candidate_overlaps_header_span_fraction(hits, s, e)
-        if frac >= HEADER_OVERLAP_FRACTION_DROP:
-            rr = out_row(r, sec)
-            rr["drop_reason"] = "HEADER_OVERLAP"
-            dropped_rows.append(rr)
-            continue
-
-        if sec_n in EXCLUDE_SECTIONS_N:
-            rr = out_row(r, sec)
-            rr["drop_reason"] = "EXCLUDED_SECTION"
-            dropped_rows.append(rr)
-            continue
-
-        if is_punct_or_space(mention):
-            rr = out_row(r, sec)
-            rr["drop_reason"] = "PUNCT_OR_SPACE"
-            dropped_rows.append(rr)
-            continue
-
-        if is_anon(mention):
-            rr = out_row(r, sec)
-            rr["drop_reason"] = "ANON"
-            dropped_rows.append(rr)
-            continue
-
-        if is_stopword(mention):
-            rr = out_row(r, sec)
-            rr["drop_reason"] = "STOPWORD"
-            dropped_rows.append(rr)
-            continue
-
-        if is_digits_only(mention):
-            rr = out_row(r, sec)
-            rr["drop_reason"] = "DIGITS_ONLY"
-            dropped_rows.append(rr)
-            continue
-
-        kept_rows.append(out_row(r, sec))
+            if overlaps:
+                span["drop_reason"] = "DEDUP_OVERLAP"
+                dropped_rows.append(span)
+            else:
+                kept_rows.append(span)
+                kept_intervals.append((s, e))
 
     kept_df = pd.DataFrame(kept_rows)
     dropped_df = pd.DataFrame(dropped_rows)
 
+    if not kept_df.empty:
+        kept_df = kept_df.sort_values([note_col, start_col]).reset_index(drop=True)
 
-    if args.include_section_column:
-        kept_cols = original_cols + ["section"]
-        dropped_cols = original_cols + ["drop_reason", "section"]
-    else:
-        kept_cols = original_cols
-        dropped_cols = original_cols + ["drop_reason"]
+    return kept_df, dropped_df
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Clean and deduplicate span predictions")
+    ap.add_argument("--pred", required=True, help="Predictions CSV")
+    ap.add_argument("--notes", required=True, help="Notes CSV")
+    ap.add_argument("--out_kept", required=True, help="Output CSV for kept spans")
+    ap.add_argument("--out_dropped", required=True, help="Output CSV for dropped spans")
+    ap.add_argument("--blacklist_json", type=str, help="Blacklist JSON file")
+    args = ap.parse_args()
+
+    # Load blacklist
+    global _BLACKLIST
+    if args.blacklist_json:
+        _BLACKLIST = load_blacklist(args.blacklist_json)
+        print(f"Loaded {len(_BLACKLIST)} blacklist terms")
+
+    preds = pd.read_csv(args.pred)
+    notes = pd.read_csv(args.notes)
+
+    # Step 1: Remove exact duplicates
+    initial_count = len(preds)
+    preds = preds.drop_duplicates(subset=["note_id", "start", "end"])
+    exact_dups = initial_count - len(preds)
+
+    # Get column names
+    note_col = pick_col(preds, ["note_id"])
+    start_col = pick_col(preds, ["start", "begin"])
+    end_col = pick_col(preds, ["end", "stop"])
+    mention_col = pick_col(preds, ["mention", "text"])
+
+    # Build note text lookup
+    note_text_col = pick_col(notes, ["text"])
+    note_map = dict(zip(notes[pick_col(notes, ["note_id"])].astype(str), notes[note_text_col]))
+
+    original_cols = list(preds.columns)
+    kept_rows = []
+    dropped_rows = []
+
+    # Cache for section info per note
+    section_cache: Dict[str, Tuple[List, List]] = {}
+
+    def make_row(row: pd.Series, drop_reason: str = None) -> Dict:
+        d = {c: row[c] for c in original_cols}
+        if drop_reason:
+            d["drop_reason"] = drop_reason
+        return d
+
+    for _, row in preds.iterrows():
+        try:
+            nid = str(row[note_col])
+            start = int(row[start_col])
+            end = int(row[end_col])
+        except Exception:
+            continue
+
+        note_text = note_map.get(nid)
+        if not isinstance(note_text, str):
+            continue
+
+        mention = "" if pd.isna(row[mention_col]) else str(row[mention_col])
+
+        # Get section info (cached)
+        if nid not in section_cache:
+            hits = extract_section_hits(note_text)
+            spans = build_section_spans(note_text, hits)
+            section_cache[nid] = (hits, spans)
+        hits, spans = section_cache[nid]
+        section = normalize(get_section(spans, start))
+
+        # Apply filters
+        if is_header_label(mention):
+            dropped_rows.append(make_row(row, "HEADER_LABEL"))
+            continue
+
+        if header_overlap_fraction(hits, start, end) >= HEADER_OVERLAP_THRESHOLD:
+            dropped_rows.append(make_row(row, "HEADER_OVERLAP"))
+            continue
+
+        if section in EXCLUDE_SECTIONS_NORM:
+            dropped_rows.append(make_row(row, "EXCLUDED_SECTION"))
+            continue
+
+        if is_punct_or_space(mention):
+            dropped_rows.append(make_row(row, "PUNCT_OR_SPACE"))
+            continue
+
+        if is_anon(mention):
+            dropped_rows.append(make_row(row, "ANON"))
+            continue
+
+        if is_stopword(mention):
+            dropped_rows.append(make_row(row, "STOPWORD"))
+            continue
+
+        if is_digits_only(mention):
+            dropped_rows.append(make_row(row, "DIGITS_ONLY"))
+            continue
+
+        if is_blacklisted(mention):
+            dropped_rows.append(make_row(row, "BLACKLIST"))
+            continue
+
+        if is_lab_value_pattern(mention):
+            dropped_rows.append(make_row(row, "LAB_VALUE"))
+            continue
+
+        kept_rows.append(make_row(row))
+
+    kept_df = pd.DataFrame(kept_rows)
+    dropped_df = pd.DataFrame(dropped_rows)
+
+    # Step 8: Dedup overlapping spans
+    pre_dedup = len(kept_df)
+    if not kept_df.empty:
+        kept_df, dedup_dropped = dedup_longest_wins(kept_df, note_col, start_col, end_col)
+        if not dedup_dropped.empty:
+            dropped_df = pd.concat([dropped_df, dedup_dropped], ignore_index=True)
+    overlap_dedup = pre_dedup - len(kept_df)
+
+    # Ensure correct columns
+    kept_cols = original_cols
+    dropped_cols = original_cols + ["drop_reason"]
 
     if kept_df.empty:
         kept_df = pd.DataFrame(columns=kept_cols)
     else:
-        # If rows exist but some columns are missing, reindex safely
         kept_df = kept_df.reindex(columns=kept_cols)
 
     if dropped_df.empty:
@@ -351,35 +360,20 @@ def main():
     else:
         dropped_df = dropped_df.reindex(columns=dropped_cols)
 
-
     kept_df.to_csv(args.out_kept, index=False)
     dropped_df.to_csv(args.out_dropped, index=False)
 
-    total = len(preds)
-    kept_n = len(kept_df)
-    dropped_n = len(dropped_df)
+    # Print summary
+    print(f"\nTotal input: {initial_count:,}")
+    print(f"Exact duplicates removed: {exact_dups:,}")
+    print(f"Kept: {len(kept_df):,} ({len(kept_df)/max(1,initial_count):.1%})")
+    print(f"Dropped: {len(dropped_df):,}")
+    print(f"  (Overlap dedup: {overlap_dedup:,})")
 
-    print(f"Total preds: {total}")
-    print(f"Kept: {kept_n} ({kept_n/max(1,total):.2%})")
-    print(f"Dropped: {dropped_n} ({dropped_n/max(1,total):.2%})")
-
-    if not dropped_df.empty and "drop_reason" in dropped_df.columns:
+    if not dropped_df.empty:
         print("\nDrop reasons:")
         print(dropped_df["drop_reason"].value_counts().to_string())
-    
-    print(f"Skipped (bad row): {skipped_bad_row}")
-    print(f"Skipped (missing note_id in notes): {skipped_missing_note}")
-
 
 
 if __name__ == "__main__":
     main()
-
-
-# python research/scripts/rule_based_methods/post_merge_cleanup.py \
-#   --pred research/results/gliner_model_output/merged_gliner_ensemble_mentions_test_v2.csv \
-#   --notes research/data/mimic-iv_notes_test_set.csv \
-#   --out_kept research/results/gliner_model_output/merged_gliner_ensemble_mentions_test_v2_cleaned.csv \
-#   --out_dropped research/results/gliner_model_output/merged_gliner_ensemble_mentions_test_v2_dropped.csv \
-#   --include_section_column
-

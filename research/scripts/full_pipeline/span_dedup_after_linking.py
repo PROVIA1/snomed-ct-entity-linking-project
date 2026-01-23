@@ -26,7 +26,8 @@ def dedup_note(df_note: pd.DataFrame) -> pd.DataFrame:
 
     x = x.sort_values(
         by=["_linked", "_cscore", "_len", "start", "end"],
-        ascending=[False, False, False, True, True],
+        # ascending=[False, False, False, True, True],
+        ascending=[False, False, True, True, True], #preferer shorter spans
         kind="mergesort",
     ).reset_index(drop=True)
 
@@ -86,5 +87,5 @@ if __name__ == "__main__":
 
 
 # python research/scripts/full_pipeline/span_dedup_after_linking.py \
-#   --in  research/results/full_pipeline/merged_gliner_ensemble_mentions_test__hybrid_linked.csv \
-#   --out research/results/full_pipeline/merged_gliner_ensemble_mentions_test__hybrid_linked__dedup-post_linking.csv
+#   --in  research/results/full_pipeline/merged_gliner_ensemble_mentions_test__hybrid_linked_v2_cleaned.csv \
+#   --out research/results/full_pipeline/merged_gliner_ensemble_mentions_test__hybrid_linked_v2_cleaned__dedup-post_linking_shorter.csv

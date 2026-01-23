@@ -166,26 +166,64 @@ def main():
     gold_partial_hits = 0
     gold_missed = 0
 
+    # For partial match concept evaluation
+    partial_concept_correct = 0
+    partial_concept_wrong = 0
+    partial_ranks: List[Optional[int]] = []  # For Recall@K on partial matches
+
     # for fast exact lookup
     pred_exact_set = set((str(r.note_id), int(r.start), int(r.end)) for r in pred.itertuples(index=False))
+
+    # Build pred lookup with concept candidates
+    pred_by_note_with_concepts: Dict[str, List[Tuple[int, int, List[str]]]] = {}
+    for r in pred.itertuples(index=False):
+        row_dict = r._asdict() if hasattr(r, "_asdict") else dict(zip(pred.columns, r))
+        cands = parse_candidates(row_dict)
+        pred_by_note_with_concepts.setdefault(str(r.note_id), []).append(
+            (int(r.start), int(r.end), cands)
+        )
 
     for g in gold.itertuples(index=False):
         nid = str(g.note_id)
         gs, ge = int(g.start), int(g.end)
+        gold_cid = str(g.concept_id)
 
         if (nid, gs, ge) in pred_exact_set:
             gold_exact_hits += 1
             continue
 
         # any overlap with any pred span in same note?
-        hit = False
-        for ps, pe in pred_by_note.get(nid, []):
-            if overlaps(gs, ge, ps, pe):
-                hit = True
-                break
+        best_overlap_cands = None
+        best_overlap_ratio = 0.0
 
-        if hit:
+        for ps, pe, cands in pred_by_note_with_concepts.get(nid, []):
+            if overlaps(gs, ge, ps, pe):
+                # Calculate overlap ratio to pick best match
+                overlap_start = max(gs, ps)
+                overlap_end = min(ge, pe)
+                overlap_len = overlap_end - overlap_start
+                gold_len = ge - gs
+                ratio = overlap_len / gold_len if gold_len > 0 else 0
+
+                if ratio > best_overlap_ratio:
+                    best_overlap_ratio = ratio
+                    best_overlap_cands = cands
+
+        if best_overlap_cands is not None:
             gold_partial_hits += 1
+
+            # Check if correct concept is in candidates
+            rnk = None
+            for i, cid in enumerate(best_overlap_cands, start=1):
+                if cid == gold_cid:
+                    rnk = i
+                    break
+            partial_ranks.append(rnk)
+
+            if rnk == 1:
+                partial_concept_correct += 1
+            else:
+                partial_concept_wrong += 1
         else:
             gold_missed += 1
 
@@ -211,6 +249,22 @@ def main():
     print(f"Gold missed:                   {gold_missed:,} ({gold_missed/gold_total:.2%})")
     print(f"Predicted not anywhere:        {pred_not_anywhere:,} ({pred_not_anywhere/pred_total:.2%})")
 
+    # Partial match concept evaluation
+    if gold_partial_hits > 0:
+        def partial_recall_at_k(k: int) -> float:
+            return sum(1 for r in partial_ranks if r is not None and r <= k) / len(partial_ranks)
+
+        def partial_mrr() -> float:
+            return sum((1.0 / r) for r in partial_ranks if r is not None and r > 0) / len(partial_ranks)
+
+        print("\n=== Concept retrieval on PARTIAL-span matches ===")
+        print(f"Partial-match rows: {gold_partial_hits:,}")
+        print(f"Concept correct @1: {partial_concept_correct:,} ({partial_concept_correct/gold_partial_hits:.2%})")
+        print(f"Concept wrong @1:   {partial_concept_wrong:,} ({partial_concept_wrong/gold_partial_hits:.2%})")
+        for k in KS:
+            print(f"Recall@{k} | partial-span: {partial_recall_at_k(k):.4f}")
+        print(f"MRR | partial-span: {partial_mrr():.4f}")
+
 
 if __name__ == "__main__":
     main()
@@ -218,7 +272,7 @@ if __name__ == "__main__":
 # python research/scripts/full_pipeline/eval_topk.py
 
 # python research/scripts/full_pipeline/eval_topk.py \
-#   --pred research/results/full_pipeline/merged_gliner_ensemble_mentions_test__hybrid_linked.csv \
+#   --pred research/results/gliner_short_v2/test_predictions_final_only_vote1_linked_hybrid.csv \
 #   --gold research/data/test_annotations_cleaned.csv
 
 #  research/results/full_pipeline/merged_gliner_ensemble_mentions_test__linked.csv

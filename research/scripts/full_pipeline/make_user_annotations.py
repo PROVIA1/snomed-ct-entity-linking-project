@@ -50,5 +50,5 @@ if __name__ == "__main__":
 #   --out-path research/results/concept_mapping/user_annotations_test_mention_predictions-v2-cleaned_top1.csv
 
 # python research/scripts/full_pipeline/make_user_annotations.py \
-#   --in-path research/results/full_pipeline/merged_gliner_ensemble_mentions_test__linked.csv \
-#   --out-path research/results/concept_mapping/user_annotations_merged_gliner_ensemble_mentions_test_top1.csv
+#   --in-path research/results/gliner_short_v2/test_predictions_final_only_vote1_linked_hybrid.csv \
+#   --out-path research/results/gliner_short_v2/test_predictions_final_only_vote1_linked_hybrid_user_annotations_top1.csv

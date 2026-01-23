@@ -401,10 +401,13 @@ if __name__ == "__main__":
     main()
 
 
-# export QDRANT_COLLECTION=snomed_terms_sapbert_hybrid_dense_sparse_v1
+# export QDRANT_COLLECTION=snomed_terms_sapbert_hybrid_dense_sparse_v2
 # python research/scripts/full_pipeline/link_preds_hybrid_qdrant.py \
-#   --pred research/results/gliner_model_output/merged_gliner_ensemble_mentions_test_v2_cleaned.csv \
+#   --pred  research/results/gliner_short_v2/test_predictions_final_only_vote1.csv
 #   --notes research/data/mimic-iv_notes_test_set.csv \
-#   --out research/results/full_pipeline/merged_gliner_ensemble_mentions_test__hybrid_linked_v2_cleaned.csv \
-#   --topn-terms 2000 \
-#   --topk-concepts 500
+#   --out   research/results/gliner_short_v2/test_predictions_final_only_vote1_linked_hybrid.csv
+#   --topn-terms 3000 \
+#   --topk-concepts 100
+
+
+

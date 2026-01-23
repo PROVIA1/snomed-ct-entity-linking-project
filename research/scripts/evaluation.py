@@ -76,5 +76,5 @@ if __name__ == "__main__":
 # research/data/test_annotations.csv 
 
 # python research/scripts/evaluation.py \
-# research/results/concept_mapping/user_annotations_merged_gliner_ensemble_mentions_test_top1.csv \
+# research/results/gliner_short_v2/test_predictions_final_only_vote1_linked_hybrid_user_annotations_top1_resolved.csv \
 # research/data/test_annotations.csv 
