@@ -299,7 +299,7 @@ def generate_html_report(
                 <div class="metric-label">Macro IoU (Character-level)</div>
             </div>
             <div class="metric-box">
-                <div class="metric-value">{all_metrics.get('span_precision', 0):.1%)}}</div>
+                <div class="metric-value">{all_metrics.get('span_precision', 0):.1%}</div>
                 <div class="metric-label">Span Precision</div>
             </div>
             <div class="metric-box">
