@@ -370,22 +370,6 @@ def generate_html_report(
         </ul>
     </div>
 
-    <div class="card">
-        <h2>Recommendations</h2>
-        <ul>
-"""
-
-    # Add dynamic recommendations based on metrics
-    if all_metrics.get('span_recall', 0) < 0.5:
-        html += "            <li><strong>Low Recall:</strong> Consider fine-tuning the mention detection model or lowering the detection threshold.</li>\n"
-    if all_metrics.get('span_precision', 0) < 0.5:
-        html += "            <li><strong>Low Precision:</strong> Consider raising the detection threshold or adding post-processing filters.</li>\n"
-    if all_metrics.get('concept_coverage', 0) < 0.3:
-        html += "            <li><strong>Low Concept Coverage:</strong> Index more SNOMED terms or add surface form augmentation.</li>\n"
-
-    html += """        </ul>
-    </div>
-
 </body>
 </html>
 """
