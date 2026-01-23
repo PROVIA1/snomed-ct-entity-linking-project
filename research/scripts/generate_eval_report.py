@@ -193,23 +193,24 @@ def generate_html_report(
     notes_df: pd.DataFrame,
     metrics: dict,
     output_path: Path,
-    title: str = "SNOMED CT Entity Linking Evaluation Report"
+    title: str = "SNOMED CT Entity Linking - Baseline Evaluation"
 ):
     """Generate HTML report."""
 
-    # Compute additional metrics
+    # Compute metrics
+    iou_metrics = compute_iou_metrics(pred_df, gt_df)
     span_metrics = compute_span_metrics(pred_df, gt_df)
     concept_metrics = compute_concept_metrics(pred_df, gt_df)
     error_examples = get_error_examples(pred_df, gt_df, notes_df)
 
     # Combine all metrics
-    all_metrics = {**metrics, **span_metrics, **concept_metrics}
+    all_metrics = {**metrics, **iou_metrics, **span_metrics, **concept_metrics}
 
     # Get note-level stats
     pred_notes = pred_df['note_id'].nunique()
     gt_notes = gt_df['note_id'].nunique()
 
-    # Generate HTML
+    # Generate HTML with simple professional styling
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -219,119 +220,95 @@ def generate_html_report(
     <style>
         * {{ box-sizing: border-box; }}
         body {{
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             line-height: 1.6;
             color: #333;
-            max-width: 1200px;
+            max-width: 1000px;
             margin: 0 auto;
             padding: 20px;
-            background: #f5f5f5;
+            background: #fff;
         }}
-        h1, h2, h3 {{ color: #2c3e50; }}
-        h1 {{ border-bottom: 3px solid #3498db; padding-bottom: 10px; }}
+        h1 {{ color: #222; border-bottom: 2px solid #333; padding-bottom: 10px; }}
+        h2 {{ color: #444; margin-top: 30px; }}
         .card {{
-            background: white;
-            border-radius: 8px;
+            border: 1px solid #ddd;
             padding: 20px;
             margin: 20px 0;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
         }}
         .metrics-grid {{
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
             gap: 15px;
         }}
         .metric-box {{
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            padding: 20px;
-            border-radius: 8px;
+            border: 1px solid #ccc;
+            padding: 15px;
             text-align: center;
         }}
-        .metric-box.green {{ background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%); }}
-        .metric-box.orange {{ background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); }}
-        .metric-box.blue {{ background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%); }}
-        .metric-value {{ font-size: 2em; font-weight: bold; }}
-        .metric-label {{ font-size: 0.9em; opacity: 0.9; }}
+        .metric-box.primary {{ border: 2px solid #333; background: #f9f9f9; }}
+        .metric-value {{ font-size: 1.8em; font-weight: bold; color: #222; }}
+        .metric-label {{ font-size: 0.85em; color: #666; }}
         table {{
             width: 100%;
             border-collapse: collapse;
             margin: 15px 0;
+            font-size: 0.9em;
         }}
         th, td {{
-            padding: 12px;
+            padding: 10px;
             text-align: left;
-            border-bottom: 1px solid #ddd;
+            border: 1px solid #ddd;
         }}
-        th {{ background: #3498db; color: white; }}
-        tr:hover {{ background: #f5f5f5; }}
-        .error-fn {{ background: #ffe6e6; }}
-        .error-fp {{ background: #fff3e6; }}
+        th {{ background: #f5f5f5; font-weight: 600; }}
+        .error-fn {{ background: #fff0f0; }}
+        .error-fp {{ background: #fffbf0; }}
         .tag {{
             display: inline-block;
-            padding: 2px 8px;
-            border-radius: 4px;
-            font-size: 0.8em;
+            padding: 2px 6px;
+            font-size: 0.75em;
             font-weight: bold;
         }}
-        .tag-fn {{ background: #e74c3c; color: white; }}
-        .tag-fp {{ background: #e67e22; color: white; }}
-        .summary-bar {{
+        .tag-fn {{ background: #d9534f; color: white; }}
+        .tag-fp {{ background: #f0ad4e; color: white; }}
+        .summary {{
             display: flex;
             gap: 20px;
             flex-wrap: wrap;
-            margin-bottom: 20px;
+            margin: 15px 0;
+            font-size: 0.9em;
         }}
-        .summary-item {{
-            background: white;
-            padding: 10px 20px;
-            border-radius: 20px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-        }}
-        .timestamp {{ color: #7f8c8d; font-size: 0.9em; }}
-        .progress-bar {{
-            background: #ecf0f1;
-            border-radius: 10px;
-            overflow: hidden;
-            height: 20px;
-            margin: 10px 0;
-        }}
-        .progress-fill {{
-            height: 100%;
-            background: linear-gradient(90deg, #3498db, #2ecc71);
-            transition: width 0.3s;
-        }}
+        .summary span {{ color: #666; }}
+        .timestamp {{ color: #888; font-size: 0.85em; }}
     </style>
 </head>
 <body>
     <h1>{title}</h1>
     <p class="timestamp">Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
 
-    <div class="summary-bar">
-        <div class="summary-item"><strong>Predictions:</strong> {len(pred_df):,}</div>
-        <div class="summary-item"><strong>Ground Truth:</strong> {len(gt_df):,}</div>
-        <div class="summary-item"><strong>Notes (pred):</strong> {pred_notes}</div>
-        <div class="summary-item"><strong>Notes (GT):</strong> {gt_notes}</div>
+    <div class="summary">
+        <div><strong>Predictions:</strong> <span>{len(pred_df):,}</span></div>
+        <div><strong>Ground Truth:</strong> <span>{len(gt_df):,}</span></div>
+        <div><strong>Notes:</strong> <span>{pred_notes}</span></div>
     </div>
 
     <div class="card">
         <h2>Key Metrics</h2>
         <div class="metrics-grid">
-            <div class="metric-box green">
-                <div class="metric-value">{all_metrics.get('span_precision', 0):.1%}</div>
+            <div class="metric-box primary">
+                <div class="metric-value">{all_metrics.get('macro_iou', 0):.4f}</div>
+                <div class="metric-label">Macro IoU (Character-level)</div>
+            </div>
+            <div class="metric-box">
+                <div class="metric-value">{all_metrics.get('span_precision', 0):.1%)}}</div>
                 <div class="metric-label">Span Precision</div>
             </div>
-            <div class="metric-box blue">
+            <div class="metric-box">
                 <div class="metric-value">{all_metrics.get('span_recall', 0):.1%}</div>
                 <div class="metric-label">Span Recall</div>
             </div>
             <div class="metric-box">
                 <div class="metric-value">{all_metrics.get('span_f1', 0):.1%}</div>
                 <div class="metric-label">Span F1</div>
-            </div>
-            <div class="metric-box orange">
-                <div class="metric-value">{all_metrics.get('concept_coverage', 0):.1%}</div>
-                <div class="metric-label">Concept Coverage</div>
             </div>
         </div>
     </div>
@@ -340,21 +317,15 @@ def generate_html_report(
         <h2>Detailed Metrics</h2>
         <table>
             <tr><th>Metric</th><th>Value</th></tr>
-            <tr><td>True Positives (exact span match)</td><td>{all_metrics.get('span_tp', 0):,}</td></tr>
-            <tr><td>False Positives (extra predictions)</td><td>{all_metrics.get('span_fp', 0):,}</td></tr>
-            <tr><td>False Negatives (missed entities)</td><td>{all_metrics.get('span_fn', 0):,}</td></tr>
+            <tr><td>Macro-averaged Character IoU</td><td><strong>{all_metrics.get('macro_iou', 0):.4f}</strong></td></tr>
+            <tr><td>Unique Concept Classes</td><td>{all_metrics.get('num_classes', 0):,}</td></tr>
+            <tr><td>True Positives (exact span)</td><td>{all_metrics.get('span_tp', 0):,}</td></tr>
+            <tr><td>False Positives</td><td>{all_metrics.get('span_fp', 0):,}</td></tr>
+            <tr><td>False Negatives</td><td>{all_metrics.get('span_fn', 0):,}</td></tr>
             <tr><td>Unique Predicted Concepts</td><td>{all_metrics.get('unique_pred_concepts', 0):,}</td></tr>
-            <tr><td>Unique Ground Truth Concepts</td><td>{all_metrics.get('unique_gt_concepts', 0):,}</td></tr>
-            <tr><td>Concept Overlap</td><td>{all_metrics.get('concept_overlap', 0):,}</td></tr>
+            <tr><td>Unique GT Concepts</td><td>{all_metrics.get('unique_gt_concepts', 0):,}</td></tr>
+            <tr><td>Concept Overlap</td><td>{all_metrics.get('concept_overlap', 0):,} ({all_metrics.get('concept_coverage', 0):.1%})</td></tr>
         </table>
-    </div>
-
-    <div class="card">
-        <h2>Recall Progress</h2>
-        <p>Entities detected: {len(pred_df):,} / {len(gt_df):,}</p>
-        <div class="progress-bar">
-            <div class="progress-fill" style="width: {min(100, 100*len(pred_df)/max(1,len(gt_df))):.1f}%"></div>
-        </div>
     </div>
 
     <div class="card">
