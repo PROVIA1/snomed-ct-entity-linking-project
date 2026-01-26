@@ -310,78 +310,134 @@ def extract_context_window(text: str, start: int, end: int, window_size: int = 1
 
 def get_error_examples(pred_df: pd.DataFrame, gt_df: pd.DataFrame,
                        notes_df: pd.DataFrame, n_examples: int = 20,
-                       context_window: int = 100, extended_context_window: int = 300) -> list:
+                       context_window: int = 100, extended_context_window: int = 300,
+                       concept_names: Dict[str, str] = None) -> list:
     """
     Get examples of errors for analysis with context windows.
 
+    Returns 4 error types:
+    - Wrong Concept: span matched but concept wrong
+    - False Negative: missed span entirely
+    - False Positive: extra span prediction
+
     Args:
-        context_window: chars before/after for compact view (matches what model sees)
+        context_window: chars before/after for compact view
         extended_context_window: chars before/after for expanded view
+        concept_names: dict mapping concept_id -> human-readable name
     """
+    concept_names = concept_names or {}
     examples = []
 
     # Get note texts
     note_texts = dict(zip(notes_df['note_id'], notes_df['text']))
 
-    # Find false negatives (missed entities)
-    pred_spans = set()
+    # Build lookups
+    pred_spans = {}
     for _, row in pred_df.iterrows():
-        pred_spans.add((row['note_id'], row['start'], row['end']))
+        key = (row['note_id'], int(row['start']), int(row['end']))
+        pred_spans[key] = str(row.get('concept_id', ''))
 
+    gt_spans = {}
+    for _, row in gt_df.iterrows():
+        key = (row['note_id'], int(row['start']), int(row['end']))
+        gt_spans[key] = str(row.get('concept_id', ''))
+
+    pred_keys = set(pred_spans.keys())
+    gt_keys = set(gt_spans.keys())
+
+    # Classify spans
+    matching_keys = pred_keys & gt_keys
+    fn_keys = gt_keys - pred_keys
+    fp_keys = pred_keys - gt_keys
+
+    # Allocate examples across categories
+    n_per_category = n_examples // 4
+
+    # 1. Wrong concept examples (span matched but wrong concept)
+    wrong_concept_count = 0
+    for key in matching_keys:
+        if wrong_concept_count >= n_per_category:
+            break
+        note_id, start, end = key
+        gt_cid = gt_spans[key]
+        pred_cid = pred_spans[key]
+        if gt_cid != pred_cid:
+            text = note_texts.get(note_id, '')
+            compact_ctx = extract_context_window(text, start, end, context_window)
+            extended_ctx = extract_context_window(text, start, end, extended_context_window)
+
+            examples.append({
+                'type': 'Wrong Concept',
+                'note_id': note_id,
+                'start': start,
+                'end': end,
+                'mention': compact_ctx['mention_clean'][:100],
+                'context_before': compact_ctx['context_before'],
+                'context_after': compact_ctx['context_after'],
+                'extended_context_before': extended_ctx['context_before'],
+                'extended_context_after': extended_ctx['context_after'],
+                'gt_concept': gt_cid,
+                'gt_name': get_concept_name(gt_cid, concept_names, 60),
+                'pred_concept': pred_cid,
+                'pred_name': get_concept_name(pred_cid, concept_names, 60)
+            })
+            wrong_concept_count += 1
+
+    # 2. False negatives (missed spans)
     fn_count = 0
-    for _, row in gt_df.iterrows():
-        key = (row['note_id'], row['start'], row['end'])
-        if key not in pred_spans and fn_count < n_examples // 2:
-            text = note_texts.get(row['note_id'], '')
+    for key in fn_keys:
+        if fn_count >= n_per_category:
+            break
+        note_id, start, end = key
+        gt_cid = gt_spans[key]
+        text = note_texts.get(note_id, '')
+        compact_ctx = extract_context_window(text, start, end, context_window)
+        extended_ctx = extract_context_window(text, start, end, extended_context_window)
 
-            # Extract both compact and extended context
-            compact_ctx = extract_context_window(text, row['start'], row['end'], context_window)
-            extended_ctx = extract_context_window(text, row['start'], row['end'], extended_context_window)
+        examples.append({
+            'type': 'Missed Span',
+            'note_id': note_id,
+            'start': start,
+            'end': end,
+            'mention': compact_ctx['mention_clean'][:100],
+            'context_before': compact_ctx['context_before'],
+            'context_after': compact_ctx['context_after'],
+            'extended_context_before': extended_ctx['context_before'],
+            'extended_context_after': extended_ctx['context_after'],
+            'gt_concept': gt_cid,
+            'gt_name': get_concept_name(gt_cid, concept_names, 60),
+            'pred_concept': '',
+            'pred_name': ''
+        })
+        fn_count += 1
 
-            examples.append({
-                'type': 'False Negative (Missed)',
-                'note_id': row['note_id'],
-                'start': row['start'],
-                'end': row['end'],
-                'mention': compact_ctx['mention_clean'][:100],
-                'context_before': compact_ctx['context_before'],
-                'context_after': compact_ctx['context_after'],
-                'extended_context_before': extended_ctx['context_before'],
-                'extended_context_after': extended_ctx['context_after'],
-                'gt_concept': row.get('concept_id', ''),
-                'pred_concept': ''
-            })
-            fn_count += 1
-
-    # Find false positives (extra predictions)
-    gt_spans = set()
-    for _, row in gt_df.iterrows():
-        gt_spans.add((row['note_id'], row['start'], row['end']))
-
+    # 3. False positives (extra predictions)
     fp_count = 0
-    for _, row in pred_df.iterrows():
-        key = (row['note_id'], row['start'], row['end'])
-        if key not in gt_spans and fp_count < n_examples // 2:
-            text = note_texts.get(row['note_id'], '')
+    for key in fp_keys:
+        if fp_count >= n_per_category:
+            break
+        note_id, start, end = key
+        pred_cid = pred_spans[key]
+        text = note_texts.get(note_id, '')
+        compact_ctx = extract_context_window(text, start, end, context_window)
+        extended_ctx = extract_context_window(text, start, end, extended_context_window)
 
-            # Extract both compact and extended context
-            compact_ctx = extract_context_window(text, row['start'], row['end'], context_window)
-            extended_ctx = extract_context_window(text, row['start'], row['end'], extended_context_window)
-
-            examples.append({
-                'type': 'False Positive (Extra)',
-                'note_id': row['note_id'],
-                'start': row['start'],
-                'end': row['end'],
-                'mention': compact_ctx['mention_clean'][:100],
-                'context_before': compact_ctx['context_before'],
-                'context_after': compact_ctx['context_after'],
-                'extended_context_before': extended_ctx['context_before'],
-                'extended_context_after': extended_ctx['context_after'],
-                'gt_concept': '',
-                'pred_concept': row.get('concept_id', '')
-            })
-            fp_count += 1
+        examples.append({
+            'type': 'Extra Prediction',
+            'note_id': note_id,
+            'start': start,
+            'end': end,
+            'mention': compact_ctx['mention_clean'][:100],
+            'context_before': compact_ctx['context_before'],
+            'context_after': compact_ctx['context_after'],
+            'extended_context_before': extended_ctx['context_before'],
+            'extended_context_after': extended_ctx['context_after'],
+            'gt_concept': '',
+            'gt_name': '',
+            'pred_concept': pred_cid,
+            'pred_name': get_concept_name(pred_cid, concept_names, 60)
+        })
+        fp_count += 1
 
     return examples
 
@@ -558,7 +614,8 @@ def generate_html_report(
         pred_df, gt_df, notes_df,
         n_examples=n_examples,
         context_window=context_window,
-        extended_context_window=extended_context_window
+        extended_context_window=extended_context_window,
+        concept_names=concept_names
     )
 
     # Combine all metrics
@@ -619,7 +676,8 @@ def generate_html_report(
         }}
         th {{ background: #f5f5f5; font-weight: 600; }}
         .error-fn {{ background: #fff0f0; }}
-        .error-fp {{ background: #fffbf0; }}
+        .error-fp {{ background: #f5f5f5; }}
+        .error-wrong-concept {{ background: #fffbf0; }}
         .tag {{
             display: inline-block;
             padding: 2px 6px;
@@ -944,20 +1002,35 @@ def generate_html_report(
 
     <div class="card">
         <h2>Error Analysis (Sample)</h2>
-        <p style="color: #666; font-size: 0.9em;">Click any row to expand and see more context ({extended_context_window} chars). Compact view shows {context_window} chars around the span.</p>
+        <p style="color: #666; font-size: 0.9em;">Click any row to expand and see more context. Shows concept names for easier analysis.</p>
         <table id="error-table">
             <tr>
                 <th style="width: 30px;"></th>
                 <th>Type</th>
-                <th>Context (click to expand)</th>
-                <th>Concept IDs</th>
+                <th>Context</th>
+                <th>Concepts</th>
             </tr>
 """
 
     for idx, ex in enumerate(error_examples):
-        error_class = 'error-fn' if 'Negative' in ex['type'] else 'error-fp'
-        tag_class = 'tag-fn' if 'Negative' in ex['type'] else 'tag-fp'
-        tag_text = 'FN' if 'Negative' in ex['type'] else 'FP'
+        error_type = ex['type']
+
+        # Determine styling based on error type
+        if error_type == 'Wrong Concept':
+            error_class = 'error-wrong-concept'
+            tag_class = 'tag-wrong-concept'
+            tag_text = 'WRONG'
+            tag_style = 'background: #ffc107; color: #000;'
+        elif error_type == 'Missed Span':
+            error_class = 'error-fn'
+            tag_class = 'tag-fn'
+            tag_text = 'MISSED'
+            tag_style = 'background: #dc3545; color: white;'
+        else:  # Extra Prediction
+            error_class = 'error-fp'
+            tag_class = 'tag-fp'
+            tag_text = 'EXTRA'
+            tag_style = 'background: #6c757d; color: white;'
 
         # Escape HTML in context strings
         ctx_before = html_lib.escape(ex.get('context_before', ''))
@@ -966,19 +1039,36 @@ def generate_html_report(
         ext_ctx_before = html_lib.escape(ex.get('extended_context_before', ''))
         ext_ctx_after = html_lib.escape(ex.get('extended_context_after', ''))
 
-        # Concept display
+        # Concept display with names
         gt_concept = ex.get('gt_concept', '')
+        gt_name = ex.get('gt_name', '')
         pred_concept = ex.get('pred_concept', '')
+        pred_name = ex.get('pred_name', '')
+
         if gt_concept and pred_concept:
-            concept_html = f"GT: {gt_concept}<br>Pred: {pred_concept}"
+            # Wrong concept - show both
+            concept_html = f"""<div style="font-size: 0.85em;">
+                <div style="color: #28a745;"><strong>GT:</strong> {html_lib.escape(gt_name)}</div>
+                <div style="color: #888; font-size: 0.9em;">{gt_concept}</div>
+                <div style="color: #dc3545; margin-top: 5px;"><strong>Pred:</strong> {html_lib.escape(pred_name)}</div>
+                <div style="color: #888; font-size: 0.9em;">{pred_concept}</div>
+            </div>"""
         elif gt_concept:
-            concept_html = f"GT: {gt_concept}"
+            # Missed - show GT only
+            concept_html = f"""<div style="font-size: 0.85em;">
+                <div><strong>GT:</strong> {html_lib.escape(gt_name)}</div>
+                <div style="color: #888; font-size: 0.9em;">{gt_concept}</div>
+            </div>"""
         else:
-            concept_html = f"Pred: {pred_concept}"
+            # Extra - show pred only
+            concept_html = f"""<div style="font-size: 0.85em;">
+                <div><strong>Pred:</strong> {html_lib.escape(pred_name)}</div>
+                <div style="color: #888; font-size: 0.9em;">{pred_concept}</div>
+            </div>"""
 
         html += f"""            <tr class="{error_class} error-row" data-row="{idx}">
                 <td><span class="expand-icon">&#9654;</span></td>
-                <td><span class="tag {tag_class}">{tag_text}</span><br><small>{ex['note_id'][:12]}...</small></td>
+                <td><span class="tag" style="{tag_style}">{tag_text}</span><br><small>{ex['note_id'][:12]}...</small></td>
                 <td class="context-cell">
                     <span class="context-before">{ctx_before}</span><span class="mention-highlight">{mention}</span><span class="context-after">{ctx_after}</span>
                 </td>
@@ -987,10 +1077,10 @@ def generate_html_report(
             <tr class="expanded-row" data-expanded="{idx}">
                 <td colspan="4">
                     <div class="expanded-content">
-                        <div class="context-label">Extended Context ({extended_context_window} chars):</div>
+                        <div class="context-label">Extended Context:</div>
                         <span class="context-before">{ext_ctx_before}</span><span class="mention-highlight">{mention}</span><span class="context-after">{ext_ctx_after}</span>
                         <div class="context-info">
-                            Note: {ex['note_id']} | Span: [{ex['start']}-{ex['end']}] | GT: {gt_concept or 'N/A'} | Pred: {pred_concept or 'N/A'}
+                            Note: {ex['note_id']} | Span: [{ex['start']}-{ex['end']}]
                         </div>
                     </div>
                 </td>
@@ -1021,17 +1111,6 @@ def generate_html_report(
             });
         });
     </script>
-
-    <div class="card">
-        <h2>Interpretation Guide</h2>
-        <ul>
-            <li><strong>Span Precision:</strong> % of predicted spans that match ground truth exactly</li>
-            <li><strong>Span Recall:</strong> % of ground truth spans that were predicted</li>
-            <li><strong>Concept Coverage:</strong> % of unique GT concepts that appear in predictions</li>
-            <li><strong>FN (False Negative):</strong> Entity in ground truth but not predicted (missed)</li>
-            <li><strong>FP (False Positive):</strong> Entity predicted but not in ground truth (extra)</li>
-        </ul>
-    </div>
 
 </body>
 </html>
