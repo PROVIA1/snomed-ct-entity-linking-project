@@ -710,6 +710,47 @@ def generate_html_report(
     </div>
 
     <div class="card">
+        <h2>Document Viewer</h2>
+        <p style="color: #666; font-size: 0.9em;">Click a document to expand and see the full text with highlighted spans. Hover over spans to see concept IDs.</p>
+        <div class="legend">
+            <div class="legend-item"><div class="legend-color tp"></div> True Positive (correct)</div>
+            <div class="legend-item"><div class="legend-color fn"></div> False Negative (missed)</div>
+            <div class="legend-item"><div class="legend-color fp"></div> False Positive (extra)</div>
+        </div>
+"""
+
+    # Generate document views for all notes
+    note_texts = dict(zip(notes_df['note_id'], notes_df['text']))
+    note_ids = sorted(pred_df['note_id'].unique())
+
+    for doc_idx, note_id in enumerate(note_ids):
+        text = note_texts.get(note_id, '')
+        if not text:
+            continue
+
+        doc_view = generate_document_view(note_id, text, pred_df, gt_df)
+        stats = doc_view['stats']
+
+        html += f"""        <div class="doc-viewer">
+            <div class="doc-header" data-doc="{doc_idx}">
+                <div>
+                    <span class="doc-expand-icon">&#9654;</span>
+                    <span class="doc-title">{note_id}</span>
+                </div>
+                <div class="doc-stats">
+                    <span class="stat-tp">TP: {stats['tp']}</span>
+                    <span class="stat-fn">FN: {stats['fn']}</span>
+                    <span class="stat-fp">FP: {stats['fp']}</span>
+                    <span>({stats['total_pred']} pred / {stats['total_gt']} GT)</span>
+                </div>
+            </div>
+            <div class="doc-content" data-doc-content="{doc_idx}">{doc_view['html']}</div>
+        </div>
+"""
+
+    html += f"""    </div>
+
+    <div class="card">
         <h2>Error Analysis (Sample)</h2>
         <p style="color: #666; font-size: 0.9em;">Click any row to expand and see more context ({extended_context_window} chars). Compact view shows {context_window} chars around the span.</p>
         <table id="error-table">
