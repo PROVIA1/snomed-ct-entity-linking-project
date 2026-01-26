@@ -259,6 +259,158 @@ def get_error_examples(pred_df: pd.DataFrame, gt_df: pd.DataFrame,
     return examples
 
 
+def generate_document_view(
+    note_id: str,
+    text: str,
+    pred_df: pd.DataFrame,
+    gt_df: pd.DataFrame
+) -> dict:
+    """
+    Generate HTML for a single document with color-coded spans.
+
+    Returns dict with:
+        - html: the rendered document with highlighted spans
+        - stats: dict with TP, FN, FP counts
+    """
+    # Get predictions and ground truth for this note
+    note_preds = pred_df[pred_df['note_id'] == note_id].copy()
+    note_gt = gt_df[gt_df['note_id'] == note_id].copy()
+
+    # Build span sets for classification
+    pred_spans = set()
+    for _, row in note_preds.iterrows():
+        pred_spans.add((int(row['start']), int(row['end']), str(row.get('concept_id', ''))))
+
+    gt_spans = set()
+    for _, row in note_gt.iterrows():
+        gt_spans.add((int(row['start']), int(row['end']), str(row.get('concept_id', ''))))
+
+    # Classify each span
+    # TP: in both pred and GT (exact match including concept_id)
+    # For span-level: TP if (start, end) matches, regardless of concept
+    pred_span_positions = {(s, e) for s, e, _ in pred_spans}
+    gt_span_positions = {(s, e) for s, e, _ in gt_spans}
+
+    tp_positions = pred_span_positions & gt_span_positions
+    fn_positions = gt_span_positions - pred_span_positions
+    fp_positions = pred_span_positions - gt_span_positions
+
+    # Build list of all spans with their type
+    all_spans = []
+    for s, e in tp_positions:
+        # Get concept IDs
+        gt_cid = next((c for ss, ee, c in gt_spans if ss == s and ee == e), '')
+        pred_cid = next((c for ss, ee, c in pred_spans if ss == s and ee == e), '')
+        all_spans.append({
+            'start': s, 'end': e, 'type': 'tp',
+            'gt_concept': gt_cid, 'pred_concept': pred_cid
+        })
+    for s, e in fn_positions:
+        gt_cid = next((c for ss, ee, c in gt_spans if ss == s and ee == e), '')
+        all_spans.append({
+            'start': s, 'end': e, 'type': 'fn',
+            'gt_concept': gt_cid, 'pred_concept': ''
+        })
+    for s, e in fp_positions:
+        pred_cid = next((c for ss, ee, c in pred_spans if ss == s and ee == e), '')
+        all_spans.append({
+            'start': s, 'end': e, 'type': 'fp',
+            'gt_concept': '', 'pred_concept': pred_cid
+        })
+
+    # Sort by start position
+    all_spans.sort(key=lambda x: (x['start'], -x['end']))
+
+    # Build HTML by inserting span tags
+    # Handle overlapping spans by processing from end to start
+    all_spans_rev = sorted(all_spans, key=lambda x: x['start'], reverse=True)
+
+    html_text = html_lib.escape(text)
+
+    # We need to handle overlaps - for simplicity, process non-overlapping first
+    # Convert to list for character manipulation
+    chars = list(html_text)
+
+    # Track inserted positions to adjust offsets
+    for span in all_spans_rev:
+        s, e = span['start'], span['end']
+        span_type = span['type']
+
+        # Get the text for this span
+        mention = text[s:e]
+        mention_escaped = html_lib.escape(mention)
+
+        # Create tooltip with concept info
+        if span_type == 'tp':
+            tooltip = f"TP | GT: {span['gt_concept']} | Pred: {span['pred_concept']}"
+            css_class = "span-tp"
+        elif span_type == 'fn':
+            tooltip = f"FN (Missed) | GT: {span['gt_concept']}"
+            css_class = "span-fn"
+        else:
+            tooltip = f"FP (Extra) | Pred: {span['pred_concept']}"
+            css_class = "span-fp"
+
+        # Build the span HTML
+        span_html = f'<span class="{css_class}" title="{tooltip}">{mention_escaped}</span>'
+
+        # Find position in escaped text (approximate - may have issues with special chars)
+        # For simplicity, we'll rebuild the document differently
+        pass
+
+    # Simpler approach: rebuild document with markers
+    # Sort spans by start, then by end (descending for nested)
+    all_spans_sorted = sorted(all_spans, key=lambda x: (x['start'], -x['end']))
+
+    # Build output by going through text and inserting spans
+    result = []
+    last_end = 0
+
+    for span in all_spans_sorted:
+        s, e = span['start'], span['end']
+
+        # Skip overlapping spans (take first one)
+        if s < last_end:
+            continue
+
+        # Add text before this span
+        if s > last_end:
+            result.append(html_lib.escape(text[last_end:s]))
+
+        # Add the highlighted span
+        mention = text[s:e]
+        mention_escaped = html_lib.escape(mention)
+        span_type = span['type']
+
+        if span_type == 'tp':
+            tooltip = f"TP | GT: {span['gt_concept']} | Pred: {span['pred_concept']}"
+            css_class = "span-tp"
+        elif span_type == 'fn':
+            tooltip = f"FN (Missed) | GT: {span['gt_concept']}"
+            css_class = "span-fn"
+        else:
+            tooltip = f"FP (Extra) | Pred: {span['pred_concept']}"
+            css_class = "span-fp"
+
+        result.append(f'<span class="{css_class}" title="{html_lib.escape(tooltip)}">{mention_escaped}</span>')
+        last_end = e
+
+    # Add remaining text
+    if last_end < len(text):
+        result.append(html_lib.escape(text[last_end:]))
+
+    return {
+        'html': ''.join(result),
+        'stats': {
+            'tp': len(tp_positions),
+            'fn': len(fn_positions),
+            'fp': len(fp_positions),
+            'total_gt': len(gt_span_positions),
+            'total_pred': len(pred_span_positions)
+        }
+    }
+
+
 def generate_html_report(
     pred_df: pd.DataFrame,
     gt_df: pd.DataFrame,
@@ -409,6 +561,105 @@ def generate_html_report(
             color: #888;
             margin-top: 10px;
         }}
+
+        /* Document viewer styles */
+        .doc-viewer {{
+            margin: 20px 0;
+        }}
+        .doc-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 15px;
+            background: #f5f5f5;
+            border: 1px solid #ddd;
+            cursor: pointer;
+        }}
+        .doc-header:hover {{
+            background: #eee;
+        }}
+        .doc-title {{
+            font-weight: 600;
+            font-size: 0.95em;
+        }}
+        .doc-stats {{
+            display: flex;
+            gap: 15px;
+            font-size: 0.85em;
+        }}
+        .doc-stats .stat-tp {{ color: #28a745; font-weight: 600; }}
+        .doc-stats .stat-fn {{ color: #dc3545; font-weight: 600; }}
+        .doc-stats .stat-fp {{ color: #fd7e14; font-weight: 600; }}
+        .doc-content {{
+            display: none;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-top: none;
+            font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Fira Code', monospace;
+            font-size: 0.85em;
+            line-height: 1.6;
+            white-space: pre-wrap;
+            word-break: break-word;
+            max-height: 600px;
+            overflow-y: auto;
+            background: #fefefe;
+        }}
+        .doc-content.show {{
+            display: block;
+        }}
+        .doc-header.active {{
+            background: #e8e8e8;
+        }}
+        .doc-expand-icon {{
+            transition: transform 0.2s;
+        }}
+        .doc-header.active .doc-expand-icon {{
+            transform: rotate(90deg);
+        }}
+
+        /* Span highlight colors for document view */
+        .span-tp {{
+            background: #d4edda;
+            border-bottom: 2px solid #28a745;
+            padding: 1px 2px;
+            border-radius: 2px;
+            cursor: help;
+        }}
+        .span-fn {{
+            background: #f8d7da;
+            border-bottom: 2px solid #dc3545;
+            padding: 1px 2px;
+            border-radius: 2px;
+            cursor: help;
+        }}
+        .span-fp {{
+            background: #fff3cd;
+            border-bottom: 2px solid #fd7e14;
+            padding: 1px 2px;
+            border-radius: 2px;
+            cursor: help;
+        }}
+
+        /* Legend */
+        .legend {{
+            display: flex;
+            gap: 20px;
+            margin-bottom: 15px;
+            font-size: 0.9em;
+        }}
+        .legend-item {{
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }}
+        .legend-color {{
+            width: 20px;
+            height: 14px;
+            border-radius: 2px;
+        }}
+        .legend-color.tp {{ background: #d4edda; border-bottom: 2px solid #28a745; }}
+        .legend-color.fn {{ background: #f8d7da; border-bottom: 2px solid #dc3545; }}
+        .legend-color.fp {{ background: #fff3cd; border-bottom: 2px solid #fd7e14; }}
     </style>
 </head>
 <body>
