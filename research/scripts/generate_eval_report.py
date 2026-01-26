@@ -518,15 +518,15 @@ def generate_html_report(
 
     <script>
         // Expandable row functionality
-        document.querySelectorAll('.error-row').forEach(row => {{
-            row.addEventListener('click', () => {{
+        document.querySelectorAll('.error-row').forEach(row => {
+            row.addEventListener('click', () => {
                 const rowId = row.dataset.row;
-                const expandedRow = document.querySelector(`[data-expanded="${{rowId}}"]`);
+                const expandedRow = document.querySelector(`[data-expanded="${rowId}"]`);
                 row.classList.toggle('active');
                 expandedRow.classList.toggle('show');
-            }});
-        }});
-    </script>
+            });
+        });
+    </script>"""
 
     <div class="card">
         <h2>Interpretation Guide</h2>
