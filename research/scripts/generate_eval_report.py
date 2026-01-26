@@ -809,13 +809,23 @@ def generate_html_report(
     </div>
 
     <script>
-        // Expandable row functionality
+        // Expandable row functionality for error table
         document.querySelectorAll('.error-row').forEach(row => {
             row.addEventListener('click', () => {
                 const rowId = row.dataset.row;
                 const expandedRow = document.querySelector(`[data-expanded="${rowId}"]`);
                 row.classList.toggle('active');
                 expandedRow.classList.toggle('show');
+            });
+        });
+
+        // Document viewer toggle
+        document.querySelectorAll('.doc-header').forEach(header => {
+            header.addEventListener('click', () => {
+                const docId = header.dataset.doc;
+                const content = document.querySelector(`[data-doc-content="${docId}"]`);
+                header.classList.toggle('active');
+                content.classList.toggle('show');
             });
         });
     </script>
