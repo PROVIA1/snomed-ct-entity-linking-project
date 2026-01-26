@@ -526,7 +526,7 @@ def generate_html_report(
                 expandedRow.classList.toggle('show');
             });
         });
-    </script>"""
+    </script>
 
     <div class="card">
         <h2>Interpretation Guide</h2>
