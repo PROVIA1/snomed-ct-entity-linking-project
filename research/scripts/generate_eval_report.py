@@ -560,6 +560,14 @@ def main():
     parser.add_argument('--output', '-o', default='research/results/eval_report.html', help='Output HTML file')
     parser.add_argument('--title', '-t', default='SNOMED CT Entity Linking Evaluation Report', help='Report title')
 
+    # Context window arguments for error analysis
+    parser.add_argument('--context-window', type=int, default=100,
+                        help='Chars before/after span in compact view (default: 100)')
+    parser.add_argument('--extended-context', type=int, default=300,
+                        help='Chars before/after span in expanded view (default: 300)')
+    parser.add_argument('--n-examples', type=int, default=50,
+                        help='Number of error examples to show (default: 50)')
+
     args = parser.parse_args()
 
     # Load data
@@ -582,6 +590,8 @@ def main():
     if args.metrics:
         metrics = load_metrics_json(Path(args.metrics))
 
+    print(f"Context window: {args.context_window} chars | Extended: {args.extended_context} chars")
+
     # Generate report
     generate_html_report(
         pred_df=pred_df,
@@ -589,7 +599,10 @@ def main():
         notes_df=notes_df,
         metrics=metrics,
         output_path=Path(args.output),
-        title=args.title
+        title=args.title,
+        context_window=args.context_window,
+        extended_context_window=args.extended_context,
+        n_examples=args.n_examples
     )
 
 
