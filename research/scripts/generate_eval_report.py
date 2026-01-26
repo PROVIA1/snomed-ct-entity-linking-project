@@ -132,9 +132,64 @@ def compute_concept_metrics(pred_df: pd.DataFrame, gt_df: pd.DataFrame) -> dict:
     }
 
 
+def extract_context_window(text: str, start: int, end: int, window_size: int = 100) -> dict:
+    """
+    Extract context window around a span.
+
+    Returns dict with:
+        - context_before: text before the span
+        - mention: the span text itself
+        - context_after: text after the span
+        - full_context: combined string for display
+    """
+    if not text:
+        return {'context_before': '', 'mention': '', 'context_after': '', 'full_context': ''}
+
+    # Clamp indices
+    start = max(0, start)
+    end = min(len(text), end)
+
+    # Extract mention
+    mention = text[start:end]
+
+    # Extract context before (try to start at word boundary)
+    ctx_start = max(0, start - window_size)
+    context_before = text[ctx_start:start]
+    # Add ellipsis if we truncated
+    if ctx_start > 0:
+        context_before = '...' + context_before
+
+    # Extract context after (try to end at word boundary)
+    ctx_end = min(len(text), end + window_size)
+    context_after = text[end:ctx_end]
+    # Add ellipsis if we truncated
+    if ctx_end < len(text):
+        context_after = context_after + '...'
+
+    # Clean up whitespace for display
+    context_before = context_before.replace('\n', ' ').replace('\r', ' ')
+    context_after = context_after.replace('\n', ' ').replace('\r', ' ')
+    mention_clean = mention.replace('\n', ' ').replace('\r', ' ')
+
+    return {
+        'context_before': context_before,
+        'mention': mention,
+        'mention_clean': mention_clean,
+        'context_after': context_after,
+        'full_context': f"{context_before}[{mention_clean}]{context_after}"
+    }
+
+
 def get_error_examples(pred_df: pd.DataFrame, gt_df: pd.DataFrame,
-                       notes_df: pd.DataFrame, n_examples: int = 20) -> list:
-    """Get examples of errors for analysis."""
+                       notes_df: pd.DataFrame, n_examples: int = 20,
+                       context_window: int = 100, extended_context_window: int = 300) -> list:
+    """
+    Get examples of errors for analysis with context windows.
+
+    Args:
+        context_window: chars before/after for compact view (matches what model sees)
+        extended_context_window: chars before/after for expanded view
+    """
     examples = []
 
     # Get note texts
@@ -150,13 +205,21 @@ def get_error_examples(pred_df: pd.DataFrame, gt_df: pd.DataFrame,
         key = (row['note_id'], row['start'], row['end'])
         if key not in pred_spans and fn_count < n_examples // 2:
             text = note_texts.get(row['note_id'], '')
-            mention = text[row['start']:row['end']] if text else ''
+
+            # Extract both compact and extended context
+            compact_ctx = extract_context_window(text, row['start'], row['end'], context_window)
+            extended_ctx = extract_context_window(text, row['start'], row['end'], extended_context_window)
+
             examples.append({
                 'type': 'False Negative (Missed)',
                 'note_id': row['note_id'],
                 'start': row['start'],
                 'end': row['end'],
-                'mention': mention[:50],
+                'mention': compact_ctx['mention_clean'][:100],
+                'context_before': compact_ctx['context_before'],
+                'context_after': compact_ctx['context_after'],
+                'extended_context_before': extended_ctx['context_before'],
+                'extended_context_after': extended_ctx['context_after'],
                 'gt_concept': row.get('concept_id', ''),
                 'pred_concept': ''
             })
@@ -172,13 +235,21 @@ def get_error_examples(pred_df: pd.DataFrame, gt_df: pd.DataFrame,
         key = (row['note_id'], row['start'], row['end'])
         if key not in gt_spans and fp_count < n_examples // 2:
             text = note_texts.get(row['note_id'], '')
-            mention = text[row['start']:row['end']] if text else ''
+
+            # Extract both compact and extended context
+            compact_ctx = extract_context_window(text, row['start'], row['end'], context_window)
+            extended_ctx = extract_context_window(text, row['start'], row['end'], extended_context_window)
+
             examples.append({
                 'type': 'False Positive (Extra)',
                 'note_id': row['note_id'],
                 'start': row['start'],
                 'end': row['end'],
-                'mention': mention[:50],
+                'mention': compact_ctx['mention_clean'][:100],
+                'context_before': compact_ctx['context_before'],
+                'context_after': compact_ctx['context_after'],
+                'extended_context_before': extended_ctx['context_before'],
+                'extended_context_after': extended_ctx['context_after'],
                 'gt_concept': '',
                 'pred_concept': row.get('concept_id', '')
             })
@@ -193,15 +264,23 @@ def generate_html_report(
     notes_df: pd.DataFrame,
     metrics: dict,
     output_path: Path,
-    title: str = "SNOMED CT Entity Linking - Baseline Evaluation"
+    title: str = "SNOMED CT Entity Linking - Baseline Evaluation",
+    context_window: int = 100,
+    extended_context_window: int = 300,
+    n_examples: int = 50
 ):
-    """Generate HTML report."""
+    """Generate HTML report with context viewing for error analysis."""
 
     # Compute metrics
     iou_metrics = compute_iou_metrics(pred_df, gt_df)
     span_metrics = compute_span_metrics(pred_df, gt_df)
     concept_metrics = compute_concept_metrics(pred_df, gt_df)
-    error_examples = get_error_examples(pred_df, gt_df, notes_df)
+    error_examples = get_error_examples(
+        pred_df, gt_df, notes_df,
+        n_examples=n_examples,
+        context_window=context_window,
+        extended_context_window=extended_context_window
+    )
 
     # Combine all metrics
     all_metrics = {**metrics, **iou_metrics, **span_metrics, **concept_metrics}
