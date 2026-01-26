@@ -14,6 +14,7 @@ Usage:
 """
 
 import argparse
+import html as html_lib
 import json
 from pathlib import Path
 from datetime import datetime
@@ -358,6 +359,56 @@ def generate_html_report(
         }}
         .summary span {{ color: #666; }}
         .timestamp {{ color: #888; font-size: 0.85em; }}
+
+        /* Context display styles */
+        .context-cell {{
+            font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Fira Code', monospace;
+            font-size: 0.85em;
+            line-height: 1.4;
+            max-width: 500px;
+        }}
+        .context-before {{ color: #666; }}
+        .context-after {{ color: #666; }}
+        .mention-highlight {{
+            background: #fff3cd;
+            padding: 1px 3px;
+            border-radius: 2px;
+            font-weight: 600;
+            color: #333;
+        }}
+        .error-fn .mention-highlight {{ background: #f8d7da; }}
+        .error-fp .mention-highlight {{ background: #fff3cd; }}
+
+        /* Expandable row styles */
+        .error-row {{ cursor: pointer; }}
+        .error-row:hover {{ background: #f0f0f0 !important; }}
+        .expanded-row {{ display: none; background: #fafafa; }}
+        .expanded-row.show {{ display: table-row; }}
+        .expanded-content {{
+            padding: 15px;
+            font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Fira Code', monospace;
+            font-size: 0.9em;
+            line-height: 1.6;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }}
+        .expand-icon {{
+            display: inline-block;
+            width: 16px;
+            transition: transform 0.2s;
+        }}
+        .error-row.active .expand-icon {{ transform: rotate(90deg); }}
+        .context-label {{
+            font-weight: 600;
+            color: #555;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            margin-bottom: 5px;
+        }}
+        .context-info {{
+            font-size: 0.8em;
+            color: #888;
+            margin-top: 10px;
+        }}
     </style>
 </head>
 <body>
@@ -409,34 +460,73 @@ def generate_html_report(
 
     <div class="card">
         <h2>Error Analysis (Sample)</h2>
-        <table>
+        <p style="color: #666; font-size: 0.9em;">Click any row to expand and see more context ({extended_context_window} chars). Compact view shows {context_window} chars around the span.</p>
+        <table id="error-table">
             <tr>
+                <th style="width: 30px;"></th>
                 <th>Type</th>
-                <th>Note ID</th>
-                <th>Span</th>
-                <th>Mention</th>
-                <th>GT Concept</th>
-                <th>Pred Concept</th>
+                <th>Context (click to expand)</th>
+                <th>Concept IDs</th>
             </tr>
 """
 
-    for ex in error_examples[:20]:
+    for idx, ex in enumerate(error_examples):
         error_class = 'error-fn' if 'Negative' in ex['type'] else 'error-fp'
         tag_class = 'tag-fn' if 'Negative' in ex['type'] else 'tag-fp'
         tag_text = 'FN' if 'Negative' in ex['type'] else 'FP'
 
-        html += f"""            <tr class="{error_class}">
-                <td><span class="tag {tag_class}">{tag_text}</span></td>
-                <td>{ex['note_id'][:15]}...</td>
-                <td>[{ex['start']}-{ex['end']}]</td>
-                <td>{ex['mention']}</td>
-                <td>{ex['gt_concept']}</td>
-                <td>{ex['pred_concept']}</td>
+        # Escape HTML in context strings
+        ctx_before = html_lib.escape(ex.get('context_before', ''))
+        ctx_after = html_lib.escape(ex.get('context_after', ''))
+        mention = html_lib.escape(ex.get('mention', ''))
+        ext_ctx_before = html_lib.escape(ex.get('extended_context_before', ''))
+        ext_ctx_after = html_lib.escape(ex.get('extended_context_after', ''))
+
+        # Concept display
+        gt_concept = ex.get('gt_concept', '')
+        pred_concept = ex.get('pred_concept', '')
+        if gt_concept and pred_concept:
+            concept_html = f"GT: {gt_concept}<br>Pred: {pred_concept}"
+        elif gt_concept:
+            concept_html = f"GT: {gt_concept}"
+        else:
+            concept_html = f"Pred: {pred_concept}"
+
+        html += f"""            <tr class="{error_class} error-row" data-row="{idx}">
+                <td><span class="expand-icon">&#9654;</span></td>
+                <td><span class="tag {tag_class}">{tag_text}</span><br><small>{ex['note_id'][:12]}...</small></td>
+                <td class="context-cell">
+                    <span class="context-before">{ctx_before}</span><span class="mention-highlight">{mention}</span><span class="context-after">{ctx_after}</span>
+                </td>
+                <td>{concept_html}</td>
+            </tr>
+            <tr class="expanded-row" data-expanded="{idx}">
+                <td colspan="4">
+                    <div class="expanded-content">
+                        <div class="context-label">Extended Context ({extended_context_window} chars):</div>
+                        <span class="context-before">{ext_ctx_before}</span><span class="mention-highlight">{mention}</span><span class="context-after">{ext_ctx_after}</span>
+                        <div class="context-info">
+                            Note: {ex['note_id']} | Span: [{ex['start']}-{ex['end']}] | GT: {gt_concept or 'N/A'} | Pred: {pred_concept or 'N/A'}
+                        </div>
+                    </div>
+                </td>
             </tr>
 """
 
     html += """        </table>
     </div>
+
+    <script>
+        // Expandable row functionality
+        document.querySelectorAll('.error-row').forEach(row => {{
+            row.addEventListener('click', () => {{
+                const rowId = row.dataset.row;
+                const expandedRow = document.querySelector(`[data-expanded="${{rowId}}"]`);
+                row.classList.toggle('active');
+                expandedRow.classList.toggle('show');
+            }});
+        }});
+    </script>
 
     <div class="card">
         <h2>Interpretation Guide</h2>
