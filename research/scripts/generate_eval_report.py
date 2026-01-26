@@ -920,7 +920,7 @@ def generate_html_report(
         if not text:
             continue
 
-        doc_view = generate_document_view(note_id, text, pred_df, gt_df)
+        doc_view = generate_document_view(note_id, text, pred_df, gt_df, concept_names)
         stats = doc_view['stats']
 
         html += f"""        <div class="doc-viewer">
@@ -930,10 +930,10 @@ def generate_html_report(
                     <span class="doc-title">{note_id}</span>
                 </div>
                 <div class="doc-stats">
-                    <span class="stat-tp">TP: {stats['tp']}</span>
-                    <span class="stat-fn">FN: {stats['fn']}</span>
-                    <span class="stat-fp">FP: {stats['fp']}</span>
-                    <span>({stats['total_pred']} pred / {stats['total_gt']} GT)</span>
+                    <span class="stat-tp" title="Correct (span + concept)">{stats['tp']}</span>
+                    <span style="color: #ffc107;" title="Wrong concept">{stats['wrong_concept']}</span>
+                    <span class="stat-fn" title="Missed spans">{stats['fn']}</span>
+                    <span class="stat-fp" title="Extra predictions">{stats['fp']}</span>
                 </div>
             </div>
             <div class="doc-content" data-doc-content="{doc_idx}">{doc_view['html']}</div>
@@ -1050,6 +1050,8 @@ def main():
     parser.add_argument('--predictions', '-p', required=True, help='Predictions CSV file')
     parser.add_argument('--ground-truth', '-g', required=True, help='Ground truth CSV file')
     parser.add_argument('--notes', '-n', required=True, help='Notes CSV file with text')
+    parser.add_argument('--terms', default='research/data/snomedgraph/terms.parquet',
+                        help='SNOMED terms parquet file for concept names')
     parser.add_argument('--metrics', '-m', default=None, help='Optional metrics JSON file')
     parser.add_argument('--output', '-o', default='research/results/eval_report.html', help='Output HTML file')
     parser.add_argument('--title', '-t', default='SNOMED CT Entity Linking Evaluation Report', help='Report title')
