@@ -1081,6 +1081,11 @@ def main():
     gt_df = gt_df[gt_df['note_id'].isin(pred_note_ids)]
     print(f"Filtered GT to {len(gt_df)} annotations for {len(pred_note_ids)} notes")
 
+    # Load concept names for human-readable display
+    print(f"Loading concept names: {args.terms}")
+    concept_names = load_concept_names(args.terms)
+    print(f"Loaded {len(concept_names):,} concept names")
+
     # Load metrics if provided
     metrics = {}
     if args.metrics:
@@ -1098,7 +1103,8 @@ def main():
         title=args.title,
         context_window=args.context_window,
         extended_context_window=args.extended_context,
-        n_examples=args.n_examples
+        n_examples=args.n_examples,
+        concept_names=concept_names
     )
 
 
