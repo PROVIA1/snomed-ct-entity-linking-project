@@ -28,18 +28,30 @@ GOLD_PATH = Path("research/data/test_annotations_cleaned.csv")
 KS = [1, 5, 10, 20, 50, 100, 500]
 
 
+def normalize_concept_id(cid) -> str:
+    """Normalize concept ID to string without decimal (handle float/int/str)."""
+    if pd.isna(cid):
+        return ""
+    s = str(cid).strip()
+    # Remove .0 suffix from float-formatted IDs
+    if s.endswith(".0"):
+        s = s[:-2]
+    return s
+
+
 def parse_candidates(row) -> List[str]:
     cands: List[str] = []
     top1 = row.get("concept_id")
-    if pd.notna(top1) and str(top1).strip():
-        cands.append(str(top1).strip())
+    top1_norm = normalize_concept_id(top1)
+    if top1_norm:
+        cands.append(top1_norm)
 
     cc = row.get("concept_candidates")
     if pd.notna(cc) and str(cc).strip():
         for x in str(cc).split("|"):
-            x = x.strip()
-            if x and x not in cands:
-                cands.append(x)
+            x_norm = normalize_concept_id(x)
+            if x_norm and x_norm not in cands:
+                cands.append(x_norm)
     return cands
 
 
@@ -91,7 +103,7 @@ def main():
 
     for g in gold.itertuples(index=False):
         key = (str(g.note_id), int(g.start), int(g.end))
-        gold_cid = str(g.concept_id)
+        gold_cid = normalize_concept_id(g.concept_id)
 
         cands = pred_map.get(key)
         if not cands:
@@ -186,7 +198,7 @@ def main():
     for g in gold.itertuples(index=False):
         nid = str(g.note_id)
         gs, ge = int(g.start), int(g.end)
-        gold_cid = str(g.concept_id)
+        gold_cid = normalize_concept_id(g.concept_id)
 
         if (nid, gs, ge) in pred_exact_set:
             gold_exact_hits += 1
