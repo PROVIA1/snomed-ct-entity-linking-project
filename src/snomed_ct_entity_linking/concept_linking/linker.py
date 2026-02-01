@@ -1,30 +1,15 @@
 """
 Concept linking service - links mentions to SNOMED-CT concepts via embeddings and vector search.
-"""
 
-from dataclasses import dataclass, field
+TODO: Update to use hybrid search (dense + sparse).
+See PRODUCTION_IMPLEMENTATION_REPORT.md for details.
+"""
 
 import torch
 from qdrant_client import QdrantClient
 from transformers import AutoModel, AutoTokenizer
 
-
-@dataclass
-class ConceptMatch:
-    """A matched SNOMED-CT concept."""
-
-    concept_id: str
-    term: str
-    score: float
-    semantic_tag: str | None = None
-
-
-@dataclass
-class LinkingResult:
-    """Result of linking a single mention."""
-
-    mention: str
-    candidates: list[ConceptMatch] = field(default_factory=list)
+from snomed_ct_entity_linking.concept_linking.types import ConceptMatch, LinkingResult
 
 
 class ConceptLinkerService:
