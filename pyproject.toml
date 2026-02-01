@@ -1,0 +1,80 @@
+[project]
+name = "snomed_ct_entity_linking"
+version = "0.1.0"
+description = "SNOMED-CT entity linking: detect medical mentions and link to concepts"
+readme = "README.md"
+authors = [{ name = "EgemenIpek", email = "egemenipekicloud@icloud.com" }]
+requires-python = ">=3.12"
+dependencies = [
+    # Core ML
+    "torch>=2.5.0",
+    "transformers>=4.47.0",
+    "pytorch-crf>=0.7.2",
+    # Vector DB
+    "qdrant-client>=1.13.0",
+    # Data
+    "numpy>=2.0.0",
+    "pandas>=2.2.0",
+    "scipy>=1.14.0",
+    "tqdm>=4.66.0",
+    # SNOMED graph
+    "snomed_graph @ git+https://github.com/VerataiLtd/snomed_graph.git@fdfae52bc488c3317fc73ce13b009183838b16bc",
+    # API
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.34.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/snomed_ct_entity_linking"]
+
+[project.scripts]
+serve = "snomed_ct_entity_linking.api.main:run"
+extract-terms = "snomed_ct_entity_linking.indexing.extract_terms:main"
+build-index = "snomed_ct_entity_linking.indexing.build_index:main"
+generate-blacklist = "snomed_ct_entity_linking.indexing.generate_blacklist:main"
+
+[tool.uv]
+dev-dependencies = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.25.0",
+    "httpx>=0.28.0",
+    "ruff>=0.8.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src"]
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # isort
+    "B",      # flake8-bugbear
+    "C4",     # flake8-comprehensions
+    "UP",     # pyupgrade
+    "ARG",    # flake8-unused-arguments
+    "SIM",    # flake8-simplify
+]
+ignore = [
+    "E501",   # line too long (handled by formatter)
+    "B008",   # do not perform function calls in argument defaults (needed for FastAPI Depends)
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["snomed_ct_entity_linking"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

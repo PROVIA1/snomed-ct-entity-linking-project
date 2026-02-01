@@ -5,6 +5,7 @@ Filters out false positives based on:
 - Section headers
 - Excluded sections (medication lists)
 - Stopwords, punctuation, digits-only
+- Anonymization markers (e.g., ___ in MIMIC)
 - Blacklist terms
 - Lab value patterns
 """
@@ -132,27 +133,31 @@ class MentionCleanup:
         if self._is_punct_or_space(text):
             return "punct_or_space"
 
-        # 2. Check digits only
+        # 2. Check anonymization markers (e.g., ___)
+        if self._is_anon(text):
+            return "anon_marker"
+
+        # 3. Check digits only
         if self._is_digits_only(text):
             return "digits_only"
 
-        # 3. Check stopword
+        # 4. Check stopword
         if self._is_stopword(text):
             return "stopword"
 
-        # 4. Check blacklist
+        # 5. Check blacklist
         if self._is_blacklisted(text):
             return "blacklisted"
 
-        # 5. Check lab value pattern
+        # 6. Check lab value pattern
         if self._is_lab_value_pattern(text):
             return "lab_value_pattern"
 
-        # 6. Check if it's a section header
+        # 7. Check if it's a section header
         if self._is_header_label(text):
             return "section_header"
 
-        # 7. Check if in excluded section
+        # 8. Check if in excluded section
         if self._is_in_excluded_section(mention.start, mention.end, section_spans):
             return "excluded_section"
 
@@ -235,6 +240,11 @@ class MentionCleanup:
     def _is_punct_or_space(self, text: str) -> bool:
         """Check if text is only punctuation/whitespace."""
         return not text.strip() or re.fullmatch(r"[\W_]+", text.strip()) is not None
+
+    def _is_anon(self, text: str) -> bool:
+        """Check if text is an anonymization marker (e.g., ___ in MIMIC)."""
+        t = (text or "").strip()
+        return "___" in t or re.fullmatch(r"_+", t) is not None
 
     def _is_stopword(self, text: str) -> bool:
         """Check if text is a stopword."""
