@@ -151,15 +151,13 @@ class SnomedService:
         except Exception:
             return []
 
-    def get_ancestors(
-        self, concept_id: str, max_depth: int | None = None
-    ) -> list[str]:
+    def get_ancestors(self, concept_id: str, _max_depth: int | None = None) -> list[str]:
         """
         Get all ancestor concept IDs up to max_depth.
 
         Args:
             concept_id: The SNOMED-CT concept ID
-            max_depth: Maximum depth to traverse (None for unlimited)
+            _max_depth: Maximum depth to traverse (None for unlimited) - not yet implemented
 
         Returns:
             List of ancestor concept IDs
@@ -168,20 +166,18 @@ class SnomedService:
             return []
         try:
             ancestors = list(self._graph.get_ancestors(concept_id))
-            # Note: max_depth filtering would need to be implemented if needed
+            # Note: _max_depth filtering would need to be implemented if needed
             return ancestors
         except Exception:
             return []
 
-    def get_descendants(
-        self, concept_id: str, max_depth: int | None = None
-    ) -> list[str]:
+    def get_descendants(self, concept_id: str, _max_depth: int | None = None) -> list[str]:
         """
         Get all descendant concept IDs up to max_depth.
 
         Args:
             concept_id: The SNOMED-CT concept ID
-            max_depth: Maximum depth to traverse (None for unlimited)
+            _max_depth: Maximum depth to traverse (None for unlimited) - not yet implemented
 
         Returns:
             List of descendant concept IDs
@@ -190,7 +186,7 @@ class SnomedService:
             return []
         try:
             descendants = list(self._graph.get_descendants(concept_id))
-            # Note: max_depth filtering would need to be implemented if needed
+            # Note: _max_depth filtering would need to be implemented if needed
             return descendants
         except Exception:
             return []

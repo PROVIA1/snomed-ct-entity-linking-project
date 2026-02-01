@@ -20,19 +20,33 @@ class Settings(BaseSettings):
     api_prefix: str = "/api/v1"
     debug: bool = False
 
-    # Model paths
-    # TODO: Add GLiNER model path, entity_types.json, surface_forms, blacklist
+    # Model paths for mention detection
+    gliner_model_path: str | None = None
+    entity_types_path: str | None = None
+    surface_forms_path: str | None = None
+    blacklist_path: str | None = None
+    bm25_encoder_path: str | None = None
+
+    # SapBERT model
     sapbert_model: str = "cambridgeltl/SapBERT-from-PubMedBERT-fulltext"
+
+    # SNOMED graph
     snomed_graph_path: str = "research/data/snomedgraph/full_concept_graph.gml"
 
     # Feature flags
+    enable_pipeline: bool = True
+    enable_gliner: bool = True
+    enable_dictionary: bool = True
     enable_concept_linking: bool = True
     enable_snomed_graph: bool = True
+
+    # GLiNER settings
+    gliner_threshold: float = 0.5
 
     # Qdrant settings
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str | None = None
-    qdrant_collection: str = "snomed_terms_sapbert"
+    qdrant_collection: str = "snomed_terms_sapbert_hybrid"
 
     # Inference settings
     max_workers: int = 4  # Thread pool size for blocking model calls

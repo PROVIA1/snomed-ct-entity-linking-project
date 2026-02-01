@@ -2,8 +2,6 @@
 Evaluation metrics for NER and entity linking.
 """
 
-from typing import List
-
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -143,9 +141,7 @@ class CharSpanEvaluator:
         }
 
 
-def iou_per_class(
-    user_annotations: pd.DataFrame, target_annotations: pd.DataFrame
-) -> List[float]:
+def iou_per_class(user_annotations: pd.DataFrame, target_annotations: pd.DataFrame) -> list[float]:
     """
     Calculate the IoU metric for each class in a set of annotations.
 
@@ -159,15 +155,11 @@ def iou_per_class(
         List of IoU values, one per concept class
     """
     # Get mapping from note_id to index in array
-    docs = np.unique(
-        np.concatenate([user_annotations.note_id, target_annotations.note_id])
-    )
-    doc_index_mapping = dict(zip(docs, range(len(docs))))
+    docs = np.unique(np.concatenate([user_annotations.note_id, target_annotations.note_id]))
+    doc_index_mapping = dict(zip(docs, range(len(docs)), strict=True))
 
     # Identify union of categories in GT and PRED
-    cats = np.unique(
-        np.concatenate([user_annotations.concept_id, target_annotations.concept_id])
-    )
+    cats = np.unique(np.concatenate([user_annotations.concept_id, target_annotations.concept_id]))
 
     # Find max character index in GT or PRED
     max_end = np.max(np.concatenate([user_annotations.end, target_annotations.end]))
@@ -198,9 +190,7 @@ def iou_per_class(
     return ious
 
 
-def macro_iou(
-    user_annotations: pd.DataFrame, target_annotations: pd.DataFrame
-) -> float:
+def macro_iou(user_annotations: pd.DataFrame, target_annotations: pd.DataFrame) -> float:
     """
     Compute macro-averaged character IoU.
 

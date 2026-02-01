@@ -21,9 +21,7 @@ from snomed_ct_entity_linking.api.models import (
 router = APIRouter()
 
 
-def _link_mentions(
-    mentions: list[str], concept_linker, top_k: int
-) -> list[LinkResult]:
+def _link_mentions(mentions: list[str], concept_linker, top_k: int) -> list[LinkResult]:
     """
     Link mentions to SNOMED-CT concepts (blocking).
 
@@ -97,9 +95,7 @@ async def link_mentions(request: LinkRequest, req: Request) -> LinkResponse:
 
 
 @router.post("/link/batch", response_model=LinkBatchResponse)
-async def link_mentions_batch(
-    request: LinkBatchRequest, req: Request
-) -> LinkBatchResponse:
+async def link_mentions_batch(request: LinkBatchRequest, req: Request) -> LinkBatchResponse:
     """
     Link multiple mentions to SNOMED-CT concepts in a single request.
 

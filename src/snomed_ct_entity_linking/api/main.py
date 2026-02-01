@@ -28,19 +28,42 @@ async def lifespan(app: FastAPI):
     # Startup
     model_executor = ThreadPoolExecutor(max_workers=settings.max_workers)
 
-    # TODO: Load mention detector (GLiNER + Aho-Corasick ensemble)
-    # Not implemented yet - see PRODUCTION_IMPLEMENTATION_REPORT.md
-    app.state.mention_detector = None
+    # Load entity linking pipeline
+    if settings.enable_pipeline:
+        try:
+            from snomed_ct_entity_linking import EntityLinkingPipeline
 
-    # Load concept linker
+            pipeline = EntityLinkingPipeline(
+                gliner_model_path=settings.gliner_model_path,
+                entity_types_path=settings.entity_types_path,
+                surface_forms_path=settings.surface_forms_path,
+                blacklist_path=settings.blacklist_path,
+                bm25_encoder_path=settings.bm25_encoder_path,
+                qdrant_url=settings.qdrant_url,
+                qdrant_collection=settings.qdrant_collection,
+                sapbert_model=settings.sapbert_model,
+                use_gliner=settings.enable_gliner,
+                use_dictionary=settings.enable_dictionary,
+                gliner_threshold=settings.gliner_threshold,
+            )
+            pipeline.load()
+            app.state.pipeline = pipeline
+            logger.info("Entity linking pipeline loaded successfully")
+        except Exception as e:
+            logger.warning(f"Failed to load entity linking pipeline: {e}")
+            app.state.pipeline = None
+    else:
+        app.state.pipeline = None
+
+    # Load concept linker (standalone, for /link endpoint)
     if settings.enable_concept_linking:
         try:
             from snomed_ct_entity_linking import ConceptLinkerService
 
             app.state.concept_linker = ConceptLinkerService.load(
                 sapbert_model=settings.sapbert_model,
+                bm25_encoder_path=settings.bm25_encoder_path,
                 qdrant_url=settings.qdrant_url,
-                qdrant_api_key=settings.qdrant_api_key,
                 collection_name=settings.qdrant_collection,
             )
             logger.info("Concept linker loaded successfully")

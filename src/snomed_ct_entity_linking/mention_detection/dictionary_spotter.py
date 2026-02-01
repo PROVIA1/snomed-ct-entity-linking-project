@@ -5,6 +5,7 @@ Fast dictionary lookup using an Aho-Corasick automaton built from
 surface forms extracted from training data.
 """
 
+import json
 from pathlib import Path
 
 from snomed_ct_entity_linking.mention_detection.types import DetectedMention
@@ -39,12 +40,55 @@ class DictionarySpotter:
                 self._surface_forms = surface_forms
 
     def load_surface_forms(self, path: Path) -> None:
-        """Load surface forms from a file (one per line or JSON)."""
-        raise NotImplementedError("TODO: Implement surface form loading")
+        """
+        Load surface forms from a file.
+
+        Supports:
+        - JSON file: list of strings or set serialization
+        - Text file: one surface form per line
+        """
+        path = Path(path)
+
+        if path.suffix.lower() == ".json":
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    self._surface_forms = set(data)
+                elif isinstance(data, dict) and "surface_forms" in data:
+                    self._surface_forms = set(data["surface_forms"])
+                else:
+                    raise ValueError(f"Unexpected JSON structure in {path}")
+        else:
+            # Assume one term per line
+            with open(path, encoding="utf-8") as f:
+                self._surface_forms = {line.strip() for line in f if line.strip()}
+
+        # Filter by minimum length
+        self._surface_forms = {sf for sf in self._surface_forms if len(sf) >= self.min_length}
 
     def build_automaton(self) -> None:
         """Build the Aho-Corasick automaton from surface forms."""
-        raise NotImplementedError("TODO: Implement automaton building")
+        try:
+            import ahocorasick
+        except ImportError as e:
+            raise ImportError(
+                "ahocorasick is required. Install with: pip install pyahocorasick"
+            ) from e
+
+        self._automaton = ahocorasick.Automaton()
+
+        for sf in self._surface_forms:
+            # Store the original surface form as value
+            key = sf if self.case_sensitive else sf.lower()
+            # Use the original form as the value for output
+            self._automaton.add_word(key, sf)
+
+        self._automaton.make_automaton()
+
+    @property
+    def is_ready(self) -> bool:
+        """Check if automaton is built and ready."""
+        return self._automaton is not None
 
     def spot(self, text: str) -> list[DetectedMention]:
         """
@@ -56,17 +100,137 @@ class DictionarySpotter:
         Returns:
             List of spotted mentions with character offsets
         """
-        raise NotImplementedError("TODO: Implement dictionary spotting")
+        if not self.is_ready:
+            raise RuntimeError("Automaton not built. Call build_automaton() first.")
+
+        if not text or not text.strip():
+            return []
+
+        # Normalize whitespace and track positions
+        normalized, pos_map = self._normalize_text(text)
+
+        # Search in normalized text
+        search_text = normalized if self.case_sensitive else normalized.lower()
+
+        mentions: list[DetectedMention] = []
+
+        for end_idx, original_sf in self._automaton.iter(search_text):
+            # end_idx is the position of the last character of the match
+            match_len = len(original_sf)
+            start_idx = end_idx - match_len + 1
+
+            # Map back to original positions
+            if start_idx < 0 or start_idx >= len(pos_map):
+                continue
+
+            orig_start = pos_map[start_idx]
+            # For end, we need the position after the last char
+            orig_end = pos_map[end_idx] + 1 if end_idx < len(pos_map) else len(text)
+
+            # Check word boundaries in original text
+            if not self._is_word_boundary(text, orig_start, orig_end):
+                continue
+
+            # Get the actual text from original
+            mention_text = text[orig_start:orig_end]
+
+            # Skip if too short after boundary adjustments
+            if len(mention_text.strip()) < self.min_length:
+                continue
+
+            mentions.append(
+                DetectedMention(
+                    start=orig_start,
+                    end=orig_end,
+                    text=mention_text,
+                    score=1.0,  # Dictionary matches have confidence 1.0
+                    source="ahocorasick",
+                )
+            )
+
+        # Remove duplicates and sort by position
+        seen = set()
+        unique_mentions = []
+        for m in mentions:
+            key = (m.start, m.end)
+            if key not in seen:
+                seen.add(key)
+                unique_mentions.append(m)
+
+        return sorted(unique_mentions, key=lambda m: (m.start, m.end))
 
     def _normalize_text(self, text: str) -> tuple[str, list[int]]:
         """
         Normalize whitespace and track position mapping.
 
+        Collapses multiple whitespace to single space to match
+        how surface forms are typically stored.
+
         Returns:
             (normalized_text, original_position_mapping)
+            pos_map[i] gives the original text position for normalized position i
         """
-        raise NotImplementedError("TODO: Implement text normalization")
+        normalized_chars: list[str] = []
+        pos_map: list[int] = []
+
+        prev_was_space = False
+
+        for i, char in enumerate(text):
+            if char.isspace():
+                if not prev_was_space:
+                    normalized_chars.append(" ")
+                    pos_map.append(i)
+                    prev_was_space = True
+                # Skip additional whitespace
+            else:
+                normalized_chars.append(char)
+                pos_map.append(i)
+                prev_was_space = False
+
+        return "".join(normalized_chars), pos_map
 
     def _is_word_boundary(self, text: str, start: int, end: int) -> bool:
-        """Check if span boundaries align with word boundaries."""
-        raise NotImplementedError("TODO: Implement word boundary checking")
+        """
+        Check if span boundaries align with word boundaries.
+
+        A word boundary exists if the character before start (or after end)
+        is not alphanumeric.
+        """
+        # Check start boundary
+        if start > 0:
+            prev_char = text[start - 1]
+            if prev_char.isalnum():
+                return False
+
+        # Check end boundary
+        if end < len(text):
+            next_char = text[end]
+            if next_char.isalnum():
+                return False
+
+        return True
+
+    def add_surface_forms(self, forms: set[str]) -> None:
+        """
+        Add additional surface forms.
+
+        Note: Requires rebuilding the automaton.
+        """
+        self._surface_forms.update(sf for sf in forms if len(sf) >= self.min_length)
+        # Invalidate automaton
+        self._automaton = None
+
+    def remove_surface_forms(self, forms: set[str]) -> None:
+        """
+        Remove surface forms.
+
+        Note: Requires rebuilding the automaton.
+        """
+        self._surface_forms -= forms
+        # Invalidate automaton
+        self._automaton = None
+
+    @property
+    def num_surface_forms(self) -> int:
+        """Return number of loaded surface forms."""
+        return len(self._surface_forms)

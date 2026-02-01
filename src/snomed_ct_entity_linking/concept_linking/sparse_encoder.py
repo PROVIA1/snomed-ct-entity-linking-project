@@ -85,9 +85,7 @@ class BM25SparseEncoder:
         for idx, (token, df) in enumerate(sorted(doc_freqs.items())):
             self.vocab[token] = idx
             # IDF formula: log((N - df + 0.5) / (df + 0.5) + 1)
-            self.idf[token] = np.log(
-                (self.num_docs - df + 0.5) / (df + 0.5) + 1.0
-            )
+            self.idf[token] = np.log((self.num_docs - df + 0.5) / (df + 0.5) + 1.0)
 
     def encode(self, text: str) -> tuple[list[int], list[float]]:
         """
@@ -115,9 +113,7 @@ class BM25SparseEncoder:
 
             # BM25 score
             numerator = tf * (self.k1 + 1)
-            denominator = tf + self.k1 * (
-                1 - self.b + self.b * (doc_len / self.avgdl)
-            )
+            denominator = tf + self.k1 * (1 - self.b + self.b * (doc_len / self.avgdl))
             score = idf * (numerator / denominator)
 
             if score > 0:

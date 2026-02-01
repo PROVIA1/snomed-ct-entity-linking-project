@@ -33,9 +33,7 @@ def load_blacklist(path: str | Path) -> set[str]:
     elif isinstance(data, dict) and "blacklist" in data:
         return {term.lower().strip() for term in data["blacklist"]}
     else:
-        raise ValueError(
-            "Invalid blacklist format. Expected list or dict with 'blacklist' key."
-        )
+        raise ValueError("Invalid blacklist format. Expected list or dict with 'blacklist' key.")
 
 
 def save_blacklist(terms: set[str], path: str | Path) -> None:
