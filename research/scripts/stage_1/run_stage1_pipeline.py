@@ -9,6 +9,9 @@ Usage:
 
     # Text mode - extract entities from text using GLiNER only
     python run_stage1_pipeline.py --text "Patient has chest pain and fever"
+
+    # Use HuggingFace GLiNER model (auto-downloads)
+    python run_stage1_pipeline.py --text "chest pain" --model snomedproject/snomed-gliner
 """
 
 import argparse
@@ -83,11 +86,44 @@ def generate_aho_predictions(output_path: Path, eval_notes: Path, is_train: bool
     return False
 
 
+# Default local model path
 GLINER_MODEL_DIR = PROJECT_BASE / "research" / "models" / "gliner_model_output2" / "final_model"
 ENTITY_TYPES_PATH = GLINER_MODEL_DIR / "entity_types.json"
 
+# HuggingFace model ID (fallback if local not found)
+GLINER_HF_MODEL = "snomedproject/snomed-gliner"
 
-def run_text_mode(text: str, threshold: float = 0.5):
+# Default entity types
+DEFAULT_ENTITY_TYPES = ["Body structure", "Clinical finding", "Procedure"]
+
+
+def resolve_model(model_arg: str = None) -> str:
+    """Resolve GLiNER model - supports local path or HuggingFace ID."""
+    if model_arg:
+        return model_arg
+    if GLINER_MODEL_DIR.exists():
+        return str(GLINER_MODEL_DIR)
+    return GLINER_HF_MODEL
+
+
+def load_entity_types(model_id: str) -> list:
+    """Load entity types from local path, HuggingFace, or use defaults."""
+    # Try local path
+    local_path = Path(model_id)
+    if local_path.exists() and (local_path / "entity_types.json").exists():
+        with open(local_path / "entity_types.json") as f:
+            return json.load(f)
+    # Try HuggingFace
+    try:
+        from huggingface_hub import hf_hub_download
+        path = hf_hub_download(repo_id=model_id, filename="entity_types.json")
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return DEFAULT_ENTITY_TYPES
+
+
+def run_text_mode(text: str, threshold: float = 0.5, model: str = None):
     """Extract entities from text using GLiNER only."""
     import torch
     from gliner import GLiNER
@@ -103,25 +139,25 @@ def run_text_mode(text: str, threshold: float = 0.5):
     )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    model_id = resolve_model(model)
 
     print(f"\n{'='*60}")
     print("TEXT MODE - GLiNER Entity Extraction")
     print(f"{'='*60}")
     print(f"Device: {device}")
-    print(f"Model: {GLINER_MODEL_DIR}")
+    print(f"Model: {model_id}")
     print(f"Threshold: {threshold}")
     print(f"Text length: {len(text)} chars")
 
-    # Load model
+    # Load model (works with local path or HuggingFace ID)
     print("\nLoading GLiNER model...")
-    gliner = GLiNER.from_pretrained(str(GLINER_MODEL_DIR))
+    gliner = GLiNER.from_pretrained(model_id)
     gliner.eval()
     if device == "cuda":
         gliner.to("cuda")
 
     # Load entity types
-    with open(ENTITY_TYPES_PATH, "r", encoding="utf-8") as f:
-        labels = json.load(f)
+    labels = load_entity_types(model_id)
     print(f"Entity types: {labels}")
 
     # Extract mentions
@@ -151,23 +187,20 @@ def run_text_mode(text: str, threshold: float = 0.5):
     return mentions
 
 
-def run_gliner_inference(output_path: Path, notes_path: Path) -> bool:
+def run_gliner_inference(output_path: Path, notes_path: Path, model: str = None) -> bool:
     inference_script = STAGE1_DIR / "gliner_inference.py"
     if not inference_script.exists():
         print(f"ERROR: Inference script not found: {inference_script}")
         return False
 
-    if not GLINER_MODEL_DIR.exists():
-        print(f"ERROR: GLiNER model not found: {GLINER_MODEL_DIR}")
-        return False
-
-    print("\nRunning GLiNER inference...")
+    model_id = resolve_model(model)
+    print(f"\nRunning GLiNER inference with model: {model_id}")
 
     cmd = [
         "python", str(inference_script),
         "--notes", str(notes_path),
         "--output", str(output_path),
-        "--model", str(GLINER_MODEL_DIR),
+        "--model", model_id,
     ]
 
     result = subprocess.run(cmd, capture_output=False)
@@ -190,11 +223,15 @@ def main():
     parser.add_argument("--keep_temp", action="store_true")
     parser.add_argument("--text", help="Extract entities from text (uses GLiNER only)")
     parser.add_argument("--threshold", type=float, default=0.5, help="GLiNER threshold for text mode")
+    parser.add_argument(
+        "--model", "-m",
+        help=f"GLiNER model path or HuggingFace ID (default: {GLINER_HF_MODEL})"
+    )
     args = parser.parse_args()
 
     # Text mode - just use GLiNER to extract entities
     if args.text:
-        run_text_mode(args.text, args.threshold)
+        run_text_mode(args.text, args.threshold, args.model)
         return
 
     # Full pipeline mode
@@ -218,7 +255,7 @@ def main():
         print(f"Model predictions: {model_path}")
     else:
         print("\nModel predictions not found, generating...")
-        if not run_gliner_inference(model_path, TEST_NOTES):
+        if not run_gliner_inference(model_path, TEST_NOTES, args.model):
             print("ERROR: Could not generate model predictions")
             sys.exit(1)
 
