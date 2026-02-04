@@ -313,9 +313,98 @@ python research/scripts/mention_detection/Gliner/eval_nervaluate_gliner.py \
   --test_json research/data/gliner_data/test.json \
   --entity_types research/data/gliner_data/entity_types.json \
   --threshold 0.5 \
-  --device cuda 
+  --device cuda
 
 ```
+
+---
+
+## Full Entity Linking Pipeline
+
+The full pipeline combines span detection (Stage 1) with SNOMED concept linking (Stage 2):
+
+- **Stage 1:** GLiNER extracts medical entity mentions from text
+- **Stage 2:** KRISSBERT + Qdrant links mentions to SNOMED CT concepts
+
+### Prerequisites
+
+#### 1. Start Qdrant (Vector Database)
+
+```bash
+docker run -d -p 6333:6333 -p 6334:6334 --name qdrant qdrant/qdrant
+```
+
+If you already have a Qdrant container:
+```bash
+docker start qdrant
+```
+
+#### 2. GLiNER Model
+
+The fine-tuned GLiNER model is available on HuggingFace and will auto-download:
+- `snomedproject/snomed-gliner`
+
+Alternatively, use a locally trained model at `research/models/gliner_model_output2/final_model/`
+
+#### 3. SNOMED CT Data
+
+SNOMED RF2 files are required in `research/data/snomedgraph/` (see "Obtaining Data" section above).
+
+### Setup
+
+Run setup to extract SNOMED terms and index them in Qdrant (required once):
+
+```bash
+python research/scripts/run_full_pipeline.py --setup
+```
+
+This will:
+1. Extract SNOMED terms to `terms.parquet`
+2. Index terms with KRISSBERT embeddings into Qdrant
+
+### Usage
+
+#### Text Mode
+
+Extract entities from a string and link to SNOMED concepts:
+
+```bash
+python research/scripts/run_full_pipeline.py --text "Patient has chest pain and fever"
+```
+
+Using the HuggingFace GLiNER model:
+```bash
+python research/scripts/run_full_pipeline.py --text "chest pain" --gliner-model snomedproject/snomed-gliner
+```
+
+#### Full Pipeline on Test Set
+
+Run both stages on the test dataset:
+
+```bash
+python research/scripts/run_full_pipeline.py
+```
+
+Custom output path:
+```bash
+python research/scripts/run_full_pipeline.py --output path/to/output.csv
+```
+
+Skip Stage 1 (reuse existing predictions):
+```bash
+python research/scripts/run_full_pipeline.py --skip-stage1
+```
+
+### Options
+
+| Flag | Description |
+|------|-------------|
+| `--text` | Run in text mode with the given string |
+| `--setup` | Set up prerequisites (Qdrant, index) |
+| `--topk` | Number of candidate concepts per mention (default: 10) |
+| `--mode` | `plain` or `filtered` linking (default: filtered) |
+| `--gliner-model` | GLiNER model path or HuggingFace ID |
+| `--output` | Output CSV path |
 
 
 
