@@ -44,6 +44,7 @@ function AppContent() {
   const [activeEntityKey, setActiveEntityKey] = useState<string | null>(null);
   const [showInput, setShowInput] = useState(true);
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking');
+  const [mentionPanelWidth, setMentionPanelWidth] = useState(0);
 
   const getEntityKey = (entity: LinkedEntity) =>
     `${entity.start}_${entity.end}_${entity.mention}`;
@@ -256,7 +257,7 @@ function AppContent() {
 
       <main
         className="max-w-5xl mx-auto px-6 py-8 transition-all"
-        style={{ marginRight: activeEntityKey ? 520 : undefined }}
+        style={{ marginRight: mentionPanelWidth > 0 ? mentionPanelWidth : undefined }}
       >
         {/* Settings Bar */}
         <SettingsBar
@@ -418,12 +419,13 @@ function AppContent() {
         hasPrevious={activeEntityIndex > 0}
         currentIndex={activeEntityIndex}
         totalCount={sortedEntities.length}
+        onWidthChange={setMentionPanelWidth}
       />
 
       {/* Footer */}
       <footer
         className="fixed bottom-0 left-0 bg-white border-t border-slate-200 py-2 text-center text-xs text-slate-400 transition-all"
-        style={{ right: activeEntityKey ? 520 : 0 }}
+        style={{ right: mentionPanelWidth > 0 ? mentionPanelWidth : 0 }}
       >
         GLiNER + KRISSBERT Pipeline · API at localhost:8000
       </footer>

@@ -1,8 +1,12 @@
-import { useState, useEffect } from 'react';
-import { X, Check, Ban, GitBranch, Quote, ArrowLeft, ArrowRight } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { X, Check, Ban, GitBranch, Quote, ArrowLeft, ArrowRight, GripVertical } from 'lucide-react';
 import { LinkedEntity, NOT_LINKED, SNOMEDCandidate, isAmbiguous } from '../types';
 import { LLMExplanationPanel } from './LLMExplanation';
-import { ConceptHierarchyView } from './ConceptHierarchyView';
+import { EmbeddedGraph } from './EmbeddedGraph';
+
+const DEFAULT_PANEL_WIDTH = 520;
+const MIN_PANEL_WIDTH = 400;
+const MAX_PANEL_WIDTH = 900;
 
 interface MentionPanelProps {
   entity: LinkedEntity | null;
@@ -17,13 +21,14 @@ interface MentionPanelProps {
   hasPrevious: boolean;
   currentIndex: number;
   totalCount: number;
+  onWidthChange?: (width: number) => void;
 }
 
 type TabType = 'candidates' | 'hierarchy';
 
 function getScoreTextColor(score: number): string {
-  if (score >= 0.85) return 'text-emerald-600';
-  if (score >= 0.70) return 'text-amber-600';
+  if (score >= 0.95) return 'text-emerald-600';
+  if (score >= 0.88) return 'text-amber-600';
   return 'text-rose-600';
 }
 
@@ -139,17 +144,72 @@ export function MentionPanel({
   hasPrevious,
   currentIndex,
   totalCount,
+  onWidthChange,
 }: MentionPanelProps) {
   const [activeTab, setActiveTab] = useState<TabType>('candidates');
   const [hierarchyConceptId, setHierarchyConceptId] = useState<string | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [panelWidth, setPanelWidth] = useState(DEFAULT_PANEL_WIDTH);
+  const [isResizing, setIsResizing] = useState(false);
+  const resizeStartX = useRef(0);
+  const resizeStartWidth = useRef(DEFAULT_PANEL_WIDTH);
+
+  // Handle resize
+  useEffect(() => {
+    if (!isResizing) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const deltaX = resizeStartX.current - e.clientX;
+      const newWidth = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, resizeStartWidth.current + deltaX));
+      setPanelWidth(newWidth);
+      onWidthChange?.(newWidth);
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(false);
+    };
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    document.body.style.cursor = 'ew-resize';
+    document.body.style.userSelect = 'none';
+
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizing, onWidthChange]);
+
+  // Notify parent of width changes
+  useEffect(() => {
+    if (entity) {
+      onWidthChange?.(panelWidth);
+    } else {
+      onWidthChange?.(0);
+    }
+  }, [entity, panelWidth, onWidthChange]);
 
   // Reset state when entity changes
   useEffect(() => {
     setActiveTab('candidates');
     setHighlightedIndex(0);
-    setHierarchyConceptId(null);
-  }, [entityKey]);
+    // Auto-set hierarchy to first/selected candidate
+    if (entity && entity.candidates.length > 0) {
+      const selected = annotation && annotation !== NOT_LINKED ? annotation : entity.candidates[0]?.conceptId;
+      setHierarchyConceptId(selected || null);
+    } else {
+      setHierarchyConceptId(null);
+    }
+  }, [entityKey, entity, annotation]);
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    resizeStartX.current = e.clientX;
+    resizeStartWidth.current = panelWidth;
+    setIsResizing(true);
+  };
 
   // Get selected concept
   const isNotLinked = annotation === NOT_LINKED;
@@ -238,7 +298,18 @@ export function MentionPanel({
   const ambiguous = isAmbiguous(entity.candidates);
 
   return (
-    <div className="fixed top-0 right-0 h-full w-[520px] bg-white border-l border-slate-200 shadow-xl z-50 flex flex-col">
+    <div
+      className="fixed top-0 right-0 h-full bg-white border-l border-slate-200 shadow-xl z-50 flex flex-col"
+      style={{ width: panelWidth }}
+    >
+      {/* Resize handle */}
+      <div
+        className="absolute left-0 top-0 bottom-0 w-3 cursor-ew-resize hover:bg-blue-500/20 active:bg-blue-500/30 transition-colors z-10 flex items-center justify-center group"
+        onMouseDown={startResize}
+        title="Drag to resize"
+      >
+        <GripVertical className="w-3 h-3 text-slate-300 group-hover:text-blue-500 opacity-0 group-hover:opacity-100 transition-opacity" />
+      </div>
       {/* Header */}
       <div className="flex-shrink-0 border-b border-slate-200">
         <div className="flex items-center justify-between px-4 py-3">
@@ -390,13 +461,14 @@ export function MentionPanel({
         {activeTab === 'hierarchy' && (
           <div className="h-full">
             {hierarchyConceptId ? (
-              <ConceptHierarchyView
+              <EmbeddedGraph
                 conceptId={hierarchyConceptId}
                 onNavigate={setHierarchyConceptId}
                 onSelect={(conceptId) => {
                   onSelect(conceptId);
                   setActiveTab('candidates');
                 }}
+                containerWidth={panelWidth}
               />
             ) : (
               <div className="flex flex-col items-center justify-center h-64 text-slate-400">

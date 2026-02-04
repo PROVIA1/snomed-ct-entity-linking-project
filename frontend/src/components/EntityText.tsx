@@ -100,8 +100,8 @@ export function EntityText({
             {isReviewed && <Check className="w-3.5 h-3.5 text-emerald-600" />}
             {!isReviewed && (
               <span className={`text-xs font-normal ${
-                score >= 0.85 ? 'text-emerald-600' :
-                score >= 0.70 ? 'text-amber-600' : 'text-rose-600'
+                score >= 0.95 ? 'text-emerald-600' :
+                score >= 0.88 ? 'text-amber-600' : 'text-rose-600'
               }`}>
                 {(score * 100).toFixed(0)}%
               </span>

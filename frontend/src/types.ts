@@ -41,9 +41,10 @@ export interface Suggestion {
 }
 
 // Get confidence level based on top score
+// Thresholds tuned for scores typically in the 90s range
 export function getConfidenceLevel(score: number): ConfidenceLevel {
-  if (score >= 0.85) return 'high';
-  if (score >= 0.70) return 'medium';
+  if (score >= 0.95) return 'high';
+  if (score >= 0.88) return 'medium';
   return 'low';
 }
 
