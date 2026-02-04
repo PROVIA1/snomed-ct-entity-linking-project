@@ -30,5 +30,5 @@ error_analysis/
 
 # system
 .python-version
-
 **/.DS_Store
+winners/*

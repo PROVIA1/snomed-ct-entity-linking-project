@@ -16,8 +16,8 @@ CONCEPT_TYPE_SUBSET = {
 
 
 RF2_ROOT = Path(
-    "research/data/snomedgraph/"
-    "SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z"
+    "research/data/"
+    "SnomedCT_InternationalRF2_PRODUCTION_20251201T120000Z"
 )
 
 OUT_PATH = Path(

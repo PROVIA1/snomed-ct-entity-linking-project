@@ -4,7 +4,7 @@ import { EntityDetailsPanel } from './components/EntityDetailsPanel';
 import { ChatPanel } from './components/ChatPanel';
 import { useAnalysis } from './hooks/useAnalysis';
 import { exportAnnotations, downloadJson } from './utils/export';
-import type { Entity } from './types';
+import type { Entity, ChatAction } from './types';
 
 // Sample clinical notes for demo
 const SAMPLE_NOTES = [
@@ -159,6 +159,41 @@ function App() {
     const data = exportAnnotations(noteId, text, entities);
     downloadJson(data, `annotations-${noteId}.json`);
   }, [text, entities]);
+
+  // Handle chat actions
+  const handleChatAction = useCallback((action: ChatAction) => {
+    switch (action.type) {
+      case 'replace_text': {
+        // Replace text in the note (case-insensitive)
+        const regex = new RegExp(action.find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+        const newText = text.replace(regex, action.replace);
+        if (newText !== text) {
+          setText(newText);
+        }
+        break;
+      }
+      case 'select_entity': {
+        setSelectedEntityId(action.entityId);
+        break;
+      }
+      case 'confirm_all_high_confidence': {
+        // Confirm all high-confidence entities
+        entities.forEach(entity => {
+          if (entity.ambiguity.confidence === 'high' &&
+              !entity.ambiguity.isAmbiguous &&
+              !entity.userSelection?.confirmed) {
+            confirmEntity(entity);
+          }
+        });
+        break;
+      }
+      case 'add_entity_type': {
+        // This would require backend support - for now just log
+        console.log('Add entity type requested:', action.entityType);
+        break;
+      }
+    }
+  }, [text, setText, setSelectedEntityId, entities, confirmEntity]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -410,6 +445,7 @@ function App() {
                 noteText={text}
                 entities={entities}
                 onEntityClick={(entityId) => setSelectedEntityId(entityId)}
+                onAction={handleChatAction}
               />
             </div>
 

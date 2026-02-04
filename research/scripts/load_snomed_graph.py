@@ -44,7 +44,7 @@ def save_snomed_graph(SG, output_file):
 
 if __name__ == "__main__":
     # Example 1: Load from RF2 and save
-    rf2_path = "research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z"
+    rf2_path = "research/data/SnomedCT_InternationalRF2_PRODUCTION_20251201T120000Z"
     SG = load_snomed_from_rf2(rf2_path)
     save_snomed_graph(SG, "research/data/snomedgraph/full_concept_graph.gml")
     
