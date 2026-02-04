@@ -130,7 +130,14 @@ export interface ChatRequest {
   conversationHistory: ChatMessage[];
 }
 
+export type ChatAction =
+  | { type: 'replace_text'; find: string; replace: string }
+  | { type: 'add_entity_type'; entityType: string }
+  | { type: 'select_entity'; entityId: string }
+  | { type: 'confirm_all_high_confidence' };
+
 export interface ChatResponse {
   message: string;
   relatedEntities?: string[];  // Entity IDs that are relevant to the response
+  action?: ChatAction;  // Optional action to perform
 }
