@@ -42,7 +42,7 @@ Access requires:
 
 ---
 
-## Quick Start
+## Instructions
 
 This section shows how to reproduce the current project setup: load data, build the SNOMED graph, run mention detection
 
