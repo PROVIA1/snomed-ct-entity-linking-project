@@ -1086,7 +1086,12 @@ def main():
     print(f"  - OMOP ontology:        {len(omop_ontology_df):,} (relationship-derived, NEW!)")
 
     # Load model
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if torch.cuda.is_available():
+        device = "cuda"
+    elif torch.backends.mps.is_available():
+        device = "mps"
+    else:
+        device = "cpu"
     print(f"\nDevice: {device}")
     print(f"Loading model: {MODEL_NAME}")
 
