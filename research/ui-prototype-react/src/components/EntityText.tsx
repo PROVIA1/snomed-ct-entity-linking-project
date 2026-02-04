@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { LinkedEntity } from '../types';
-import { Check, ChevronDown, GitBranch } from 'lucide-react';
+import { LinkedEntity, NOT_LINKED } from '../types';
+import { Check, ChevronDown, GitBranch, Ban } from 'lucide-react';
 
 interface EntityTextProps {
   text: string;
@@ -65,38 +65,57 @@ function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onV
   const popoverRef = useRef<HTMLDivElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
+  // Total options = candidates + 1 for "Not linked"
+  const totalOptions = entity.candidates.length + 1;
+  const notLinkedIndex = entity.candidates.length;
+
   const selectedConceptId = annotations[entityKey] || entity.candidates[0]?.conceptId;
+  const isNotLinked = annotations[entityKey] === NOT_LINKED;
 
   // Find initial selected index
   useEffect(() => {
-    const idx = entity.candidates.findIndex(c => c.conceptId === selectedConceptId);
-    if (idx >= 0) setSelectedIndex(idx);
-  }, [entity.candidates, selectedConceptId]);
+    if (isNotLinked) {
+      setSelectedIndex(notLinkedIndex);
+    } else {
+      const idx = entity.candidates.findIndex(c => c.conceptId === selectedConceptId);
+      if (idx >= 0) setSelectedIndex(idx);
+    }
+  }, [entity.candidates, selectedConceptId, isNotLinked, notLinkedIndex]);
 
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedIndex(prev => Math.min(prev + 1, entity.candidates.length - 1));
+        setSelectedIndex(prev => Math.min(prev + 1, totalOptions - 1));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setSelectedIndex(prev => Math.max(prev - 1, 0));
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        const candidate = entity.candidates[selectedIndex];
-        if (candidate) onSelect(candidate.conceptId);
+        if (selectedIndex === notLinkedIndex) {
+          onSelect(NOT_LINKED);
+        } else {
+          const candidate = entity.candidates[selectedIndex];
+          if (candidate) onSelect(candidate.conceptId);
+        }
       } else if (e.key === 'g' || e.key === 'G') {
         // 'g' to view graph/hierarchy
         e.preventDefault();
-        const candidate = entity.candidates[selectedIndex];
-        if (candidate) onViewHierarchy(candidate.conceptId);
+        if (selectedIndex < entity.candidates.length) {
+          const candidate = entity.candidates[selectedIndex];
+          if (candidate) onViewHierarchy(candidate.conceptId);
+        }
+      } else if (e.key === 'n' || e.key === 'N') {
+        // 'n' to mark as not linked
+        e.preventDefault();
+        onSelect(NOT_LINKED);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [entity.candidates, selectedIndex, onSelect, onViewHierarchy]);
+  }, [entity.candidates, selectedIndex, onSelect, onViewHierarchy, totalOptions, notLinkedIndex]);
 
   // Click outside to close
   useEffect(() => {
@@ -131,14 +150,14 @@ function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onV
       {/* Candidates */}
       <div className="overflow-y-auto" style={{ maxHeight: '280px' }}>
         {entity.candidates.map((candidate, idx) => {
-          const isSelected = candidate.conceptId === selectedConceptId;
+          const isSelected = candidate.conceptId === selectedConceptId && !isNotLinked;
           const isHighlighted = idx === selectedIndex;
 
           return (
             <div
               key={candidate.conceptId}
               onMouseEnter={() => setSelectedIndex(idx)}
-              className={`border-b border-slate-50 last:border-b-0 transition-colors ${
+              className={`border-b border-slate-50 transition-colors ${
                 isHighlighted ? 'bg-blue-50' : 'hover:bg-slate-50'
               }`}
             >
@@ -194,6 +213,36 @@ function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onV
             </div>
           );
         })}
+
+        {/* Not linked option */}
+        <div
+          onMouseEnter={() => setSelectedIndex(notLinkedIndex)}
+          className={`border-t border-slate-200 transition-colors ${
+            selectedIndex === notLinkedIndex ? 'bg-rose-50' : 'hover:bg-slate-50'
+          }`}
+        >
+          <button
+            onClick={() => onSelect(NOT_LINKED)}
+            className="w-full text-left px-3 py-2.5 flex items-center gap-3"
+          >
+            <div className="flex-shrink-0 w-10 flex justify-center">
+              <Ban className="w-4 h-4 text-rose-400" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-slate-600 text-sm">
+                  Not a medical concept
+                </span>
+                {isNotLinked && (
+                  <Check className="w-4 h-4 text-rose-600 flex-shrink-0" />
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Mark this mention as not linked to SNOMED CT
+              </p>
+            </div>
+          </button>
+        </div>
       </div>
 
       {/* Footer hint */}
@@ -201,6 +250,7 @@ function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onV
         <span><kbd className="px-1 bg-white rounded border">↑↓</kbd> navigate</span>
         <span><kbd className="px-1 bg-white rounded border">↵</kbd> select</span>
         <span><kbd className="px-1 bg-white rounded border">g</kbd> graph</span>
+        <span><kbd className="px-1 bg-white rounded border">n</kbd> not linked</span>
         <span><kbd className="px-1 bg-white rounded border">esc</kbd> close</span>
       </div>
     </div>
@@ -247,18 +297,23 @@ export function EntityText({
         const key = getEntityKey(entity);
         const styles = getEntityStyles(entity.entityType);
         const isActive = activeEntityKey === key;
-        const isReviewed = annotations[key];
+        const annotation = annotations[key];
+        const isReviewed = !!annotation;
+        const isNotLinked = annotation === NOT_LINKED;
 
         return (
           <span key={i} className="relative inline-block">
             <button
               onClick={() => onEntityClick(isActive ? '' : key)}
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-base font-medium transition-all ${
-                isActive ? styles.active : isReviewed ? styles.reviewed : styles.base
+                isNotLinked
+                  ? 'bg-rose-50 border-rose-300 text-rose-600 line-through'
+                  : isActive ? styles.active : isReviewed ? styles.reviewed : styles.base
               }`}
             >
               {segment.content}
-              {isReviewed && <Check className="w-3.5 h-3.5 text-emerald-600" />}
+              {isNotLinked && <Ban className="w-3.5 h-3.5 text-rose-500" />}
+              {isReviewed && !isNotLinked && <Check className="w-3.5 h-3.5 text-emerald-600" />}
               <ChevronDown className={`w-3.5 h-3.5 opacity-50 transition-transform ${isActive ? 'rotate-180' : ''}`} />
             </button>
 

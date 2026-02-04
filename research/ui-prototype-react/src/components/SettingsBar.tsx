@@ -1,12 +1,18 @@
 import { useState } from 'react';
-import { Settings, ChevronDown, FileText } from 'lucide-react';
+import { Settings, ChevronDown, FileText, FileStack } from 'lucide-react';
+
+interface FullNoteExample {
+  title: string;
+  text: string;
+}
 
 interface SettingsBarProps {
   topK: number;
   setTopK: (value: number) => void;
   threshold: number;
   setThreshold: (value: number) => void;
-  examples: string[];
+  shortExamples: string[];
+  fullNotes: FullNoteExample[];
   onExampleSelect: (text: string) => void;
 }
 
@@ -15,7 +21,8 @@ export function SettingsBar({
   setTopK,
   threshold,
   setThreshold,
-  examples,
+  shortExamples,
+  fullNotes,
   onExampleSelect,
 }: SettingsBarProps) {
   const [showSettings, setShowSettings] = useState(false);
@@ -113,18 +120,49 @@ export function SettingsBar({
         </button>
 
         {showExamples && (
-          <div className="absolute z-30 top-full left-0 mt-2 w-96 bg-white rounded-xl shadow-lg border border-slate-200 overflow-hidden">
-            {examples.map((text, i) => (
+          <div className="absolute z-30 top-full left-0 mt-2 w-[480px] bg-white rounded-xl shadow-lg border border-slate-200 overflow-hidden max-h-[400px] overflow-y-auto">
+            {/* Short examples section */}
+            <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 sticky top-0">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wide">
+                <FileText className="w-3.5 h-3.5" />
+                Quick Examples
+              </div>
+            </div>
+            {shortExamples.map((text, i) => (
               <button
-                key={i}
+                key={`short-${i}`}
                 onClick={() => {
                   onExampleSelect(text);
                   setShowExamples(false);
                 }}
-                className="w-full text-left px-4 py-3 text-sm text-slate-700 hover:bg-slate-50 border-b border-slate-100 last:border-b-0 transition-colors"
+                className="w-full text-left px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 border-b border-slate-100 transition-colors"
               >
-                <span className="text-slate-400 mr-2">{i + 1}.</span>
                 {text}
+              </button>
+            ))}
+
+            {/* Full notes section */}
+            <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 border-t sticky top-0">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wide">
+                <FileStack className="w-3.5 h-3.5" />
+                Full Clinical Notes
+              </div>
+            </div>
+            {fullNotes.map((note, i) => (
+              <button
+                key={`full-${i}`}
+                onClick={() => {
+                  onExampleSelect(note.text);
+                  setShowExamples(false);
+                }}
+                className="w-full text-left px-4 py-3 hover:bg-slate-50 border-b border-slate-100 transition-colors group"
+              >
+                <div className="font-medium text-sm text-slate-800 group-hover:text-blue-600">
+                  {note.title}
+                </div>
+                <div className="text-xs text-slate-500 mt-1 line-clamp-2">
+                  {note.text.slice(0, 150)}...
+                </div>
               </button>
             ))}
           </div>

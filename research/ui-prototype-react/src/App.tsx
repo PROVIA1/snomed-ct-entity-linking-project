@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
-import { LinkedEntity, EntityLinkingResponse } from './types';
-import { linkEntities, checkApiHealth, EXAMPLE_TEXTS } from './services/api';
+import { LinkedEntity, EntityLinkingResponse, NOT_LINKED } from './types';
+import { linkEntities, checkApiHealth, SHORT_EXAMPLES, FULL_NOTE_EXAMPLES } from './services/api';
 import { EntityText } from './components/EntityText';
 import { SettingsBar } from './components/SettingsBar';
 import { ProgressBar } from './components/ProgressBar';
@@ -10,7 +10,7 @@ import { Loader2, Search, Activity, Download, CheckCheck, AlertCircle, Wifi, Wif
 type ApiStatus = 'checking' | 'ready' | 'starting' | 'offline';
 
 function App() {
-  const [inputText, setInputText] = useState(EXAMPLE_TEXTS[0]);
+  const [inputText, setInputText] = useState('');
   const [result, setResult] = useState<EntityLinkingResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -125,8 +125,10 @@ function App() {
       text: result.text,
       entities: result.entities.map(entity => {
         const key = getEntityKey(entity);
-        const selectedId = annotations[key] || entity.candidates[0]?.conceptId;
-        const selected = entity.candidates.find(c => c.conceptId === selectedId);
+        const annotation = annotations[key];
+        const isNotLinked = annotation === NOT_LINKED;
+        const selectedId = isNotLinked ? null : (annotation || entity.candidates[0]?.conceptId);
+        const selected = selectedId ? entity.candidates.find(c => c.conceptId === selectedId) : null;
         return {
           mention: entity.mention,
           start: entity.start,
@@ -137,6 +139,7 @@ function App() {
             term: selected.term,
             fsn: selected.fsn,
           } : null,
+          notLinked: isNotLinked,
           reviewed: key in annotations,
         };
       }),
@@ -267,7 +270,8 @@ function App() {
           setTopK={setTopK}
           threshold={threshold}
           setThreshold={setThreshold}
-          examples={EXAMPLE_TEXTS}
+          shortExamples={SHORT_EXAMPLES}
+          fullNotes={FULL_NOTE_EXAMPLES}
           onExampleSelect={(text) => {
             setInputText(text);
             setResult(null);
@@ -296,30 +300,50 @@ function App() {
         {/* Input Area */}
         {showInput && (
           <div className="mt-6 bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+            <div className="mb-3">
+              <label htmlFor="clinical-text" className="block text-sm font-medium text-slate-700 mb-1">
+                Clinical Text
+              </label>
+              <p className="text-xs text-slate-500">
+                Paste or type any clinical note, discharge summary, or medical text below.
+                Or select an example from the <strong>Examples</strong> dropdown above.
+              </p>
+            </div>
             <textarea
+              id="clinical-text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Enter clinical text..."
-              className="w-full h-32 p-4 text-lg border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
+              placeholder="Paste your clinical text here...&#10;&#10;Examples:&#10;• Discharge summaries&#10;• Progress notes&#10;• Radiology reports&#10;• Pathology reports"
+              className="w-full h-48 p-4 text-base border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-y font-mono"
               autoFocus
             />
-            <button
-              onClick={handleProcess}
-              disabled={isLoading || !inputText.trim() || apiStatus === 'offline'}
-              className="mt-4 w-full bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-medium py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
-            >
-              {isLoading ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  {apiStatus === 'starting' ? 'Waiting for API...' : 'Processing...'}
-                </>
-              ) : (
-                <>
-                  <Search className="w-5 h-5" />
-                  Extract Entities
-                </>
+            <div className="mt-4 flex items-center gap-3">
+              <button
+                onClick={handleProcess}
+                disabled={isLoading || !inputText.trim() || apiStatus === 'offline'}
+                className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-medium py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
+              >
+                {isLoading ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    {apiStatus === 'starting' ? 'Waiting for API...' : 'Processing...'}
+                  </>
+                ) : (
+                  <>
+                    <Search className="w-5 h-5" />
+                    Extract Entities
+                  </>
+                )}
+              </button>
+              {inputText.trim() && (
+                <button
+                  onClick={() => setInputText('')}
+                  className="px-4 py-3 text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors text-sm font-medium"
+                >
+                  Clear
+                </button>
               )}
-            </button>
+            </div>
             {apiStatus === 'starting' && (
               <p className="mt-3 text-sm text-amber-600 text-center">
                 API is loading models. First request may take 30-60 seconds.
@@ -366,7 +390,9 @@ function App() {
               <div className="flex flex-wrap gap-2">
                 {sortedEntities.map(entity => {
                   const key = getEntityKey(entity);
-                  const isReviewed = annotations[key];
+                  const annotation = annotations[key];
+                  const isReviewed = !!annotation;
+                  const isNotLinked = annotation === NOT_LINKED;
                   const isActive = activeEntityKey === key;
                   const score = entity.candidates[0]?.score ?? 0;
 
@@ -377,20 +403,29 @@ function App() {
                       className={`group flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm transition-all ${
                         isActive
                           ? 'bg-blue-600 text-white shadow-md'
+                          : isNotLinked
+                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
                           : isReviewed
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                           : 'bg-white text-slate-700 border border-slate-200 hover:border-slate-300'
                       }`}
                     >
-                      <span className="font-medium">{entity.mention}</span>
-                      <span className={`text-xs ${
-                        isActive ? 'text-blue-200' :
-                        score >= 0.85 ? 'text-emerald-500' :
-                        score >= 0.70 ? 'text-amber-500' : 'text-rose-500'
-                      }`}>
-                        {(score * 100).toFixed(0)}%
+                      <span className={`font-medium ${isNotLinked && !isActive ? 'line-through' : ''}`}>
+                        {entity.mention}
                       </span>
-                      {isReviewed && !isActive && (
+                      {!isNotLinked && (
+                        <span className={`text-xs ${
+                          isActive ? 'text-blue-200' :
+                          score >= 0.85 ? 'text-emerald-500' :
+                          score >= 0.70 ? 'text-amber-500' : 'text-rose-500'
+                        }`}>
+                          {(score * 100).toFixed(0)}%
+                        </span>
+                      )}
+                      {isNotLinked && !isActive && (
+                        <span className="text-rose-500">✗</span>
+                      )}
+                      {isReviewed && !isNotLinked && !isActive && (
                         <span className="text-emerald-500">✓</span>
                       )}
                     </button>

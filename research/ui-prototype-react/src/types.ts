@@ -26,3 +26,6 @@ export interface Annotation {
   entityKey: string;
   selectedConceptId: string;
 }
+
+// Special value for marking a mention as not linked to any SNOMED concept
+export const NOT_LINKED = '__NOT_LINKED__';
