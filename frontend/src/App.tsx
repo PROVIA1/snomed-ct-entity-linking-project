@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { NoteEditor } from './components/NoteEditor';
 import { EntityDetailsPanel } from './components/EntityDetailsPanel';
 import { SuggestionsPanel } from './components/SuggestionsPanel';
@@ -73,6 +73,75 @@ function App() {
     setText(sampleText);
     setShowSamples(false);
   };
+
+  // Navigate to previous entity
+  const goToPreviousEntity = useCallback(() => {
+    if (entities.length === 0) return;
+
+    const currentIndex = selectedEntity
+      ? entities.findIndex(e => e.id === selectedEntity.id)
+      : -1;
+
+    const prevIndex = currentIndex <= 0
+      ? entities.length - 1
+      : currentIndex - 1;
+
+    setSelectedEntityId(entities[prevIndex].id);
+  }, [entities, selectedEntity, setSelectedEntityId]);
+
+  // Navigate to next entity
+  const goToNextEntity = useCallback(() => {
+    if (entities.length === 0) return;
+
+    const currentIndex = selectedEntity
+      ? entities.findIndex(e => e.id === selectedEntity.id)
+      : -1;
+
+    const nextIndex = currentIndex >= entities.length - 1
+      ? 0
+      : currentIndex + 1;
+
+    setSelectedEntityId(entities[nextIndex].id);
+  }, [entities, selectedEntity, setSelectedEntityId]);
+
+  // Keyboard navigation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Don't capture if user is typing in textarea
+      if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) {
+        return;
+      }
+
+      switch (e.key) {
+        case 'ArrowLeft':
+          e.preventDefault();
+          goToPreviousEntity();
+          break;
+        case 'ArrowRight':
+          e.preventDefault();
+          goToNextEntity();
+          break;
+        case 'Enter':
+          if (selectedEntity) {
+            e.preventDefault();
+            confirmEntity(selectedEntity);
+          }
+          break;
+        case 'Escape':
+          e.preventDefault();
+          setSelectedEntityId(null);
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [goToPreviousEntity, goToNextEntity, selectedEntity, confirmEntity, setSelectedEntityId]);
+
+  // Calculate current position for display
+  const currentEntityIndex = selectedEntity
+    ? entities.findIndex(e => e.id === selectedEntity.id) + 1
+    : 0;
 
   return (
     <div className="min-h-screen bg-gray-100">
@@ -149,7 +218,7 @@ function App() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left: Note Editor (spans 2 columns on large screens) */}
           <div className="lg:col-span-2">
-            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 h-full">
               <NoteEditor
                 text={text}
                 entities={entities}
@@ -159,27 +228,58 @@ function App() {
                 isAnalyzing={isAnalyzing}
               />
             </div>
-
-            {/* Suggestions Panel below editor on large screens */}
-            <div className="mt-6 hidden lg:block">
-              <SuggestionsPanel
-                entities={entities}
-                onEntityClick={handleEntityClick}
-              />
-            </div>
           </div>
 
-          {/* Right: Entity Details Panel */}
-          <div className="lg:col-span-1 space-y-6">
-            <EntityDetailsPanel
-              entity={selectedEntity}
-              onSelectCandidate={selectCandidate}
-              onConfirm={confirmEntity}
-              onSkip={skipEntity}
-            />
+          {/* Right: Entity Details + Suggestions (stacked in right column) */}
+          <div className="lg:col-span-1 flex flex-col gap-4">
+            {/* Navigation controls */}
+            {entities.length > 0 && (
+              <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-3">
+                <div className="flex items-center justify-between">
+                  <button
+                    onClick={goToPreviousEntity}
+                    className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
+                    title="Previous entity (Left Arrow)"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                    </svg>
+                    Prev
+                  </button>
 
-            {/* Suggestions Panel on mobile (below entity details) */}
-            <div className="lg:hidden">
+                  <span className="text-sm text-gray-600">
+                    {currentEntityIndex} / {entities.length}
+                  </span>
+
+                  <button
+                    onClick={goToNextEntity}
+                    className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
+                    title="Next entity (Right Arrow)"
+                  >
+                    Next
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                    </svg>
+                  </button>
+                </div>
+                <p className="text-xs text-gray-400 text-center mt-2">
+                  Use arrow keys to navigate, Enter to confirm
+                </p>
+              </div>
+            )}
+
+            {/* Entity Details Panel */}
+            <div className="flex-shrink-0">
+              <EntityDetailsPanel
+                entity={selectedEntity}
+                onSelectCandidate={selectCandidate}
+                onConfirm={confirmEntity}
+                onSkip={skipEntity}
+              />
+            </div>
+
+            {/* Suggestions Panel - now in right column */}
+            <div className="flex-1 min-h-0">
               <SuggestionsPanel
                 entities={entities}
                 onEntityClick={handleEntityClick}
@@ -194,7 +294,17 @@ function App() {
         <div className="max-w-7xl mx-auto px-4 py-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between text-sm text-gray-500">
             <span>SNOMED CT Entity Linking Tool - Prototype</span>
-            <span>Using KRISSBERT + Qdrant for concept linking</span>
+            <div className="flex items-center gap-4">
+              <span className="hidden sm:inline">
+                <kbd className="px-1.5 py-0.5 text-xs bg-gray-100 border rounded">←</kbd>
+                <kbd className="px-1.5 py-0.5 text-xs bg-gray-100 border rounded ml-1">→</kbd>
+                <span className="ml-1">Navigate</span>
+              </span>
+              <span className="hidden sm:inline">
+                <kbd className="px-1.5 py-0.5 text-xs bg-gray-100 border rounded">Enter</kbd>
+                <span className="ml-1">Confirm</span>
+              </span>
+            </div>
           </div>
         </div>
       </footer>
