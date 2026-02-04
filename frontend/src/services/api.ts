@@ -1,4 +1,4 @@
-import type { AnalysisResult, Entity, ConceptDetails, AnalyzeRequest } from '../types';
+import type { AnalysisResult, Entity, ConceptDetails, AnalyzeRequest, LLMExplanation, ExplanationRequest } from '../types';
 import { detectAmbiguity, generateSuggestions } from '../utils/ambiguity';
 
 // Toggle this to use real API when available
@@ -290,4 +290,228 @@ export async function saveAnnotation(
   if (!response.ok) {
     throw new Error(`API error: ${response.statusText}`);
   }
+}
+
+// LLM Explanation generation
+function generateMockExplanation(request: ExplanationRequest): LLMExplanation {
+  const { mention, section, entityType, candidates } = request;
+
+  if (candidates.length === 0) {
+    return {
+      verdict: 'uncertain',
+      recommendedConceptId: null,
+      reasoning: 'No candidate concepts were found for this mention.',
+      keyFactors: ['No matches in SNOMED CT vocabulary']
+    };
+  }
+
+  const [first, second] = candidates;
+  const scoreGap = second ? first.score - second.score : 1.0;
+  const mentionLower = mention.toLowerCase();
+
+  // Specific explanations based on the mention
+  const explanations: Record<string, () => LLMExplanation> = {
+    'diabetes': () => ({
+      verdict: 'ambiguous' as const,
+      recommendedConceptId: null,
+      reasoning: `The mention "${mention}" is ambiguous because the note does not specify whether this is Type 1 or Type 2 diabetes. In clinical documentation, unqualified "diabetes" often defaults to Type 2 in adult patients, but this should be confirmed.`,
+      keyFactors: [
+        'No explicit type specification (Type 1 vs Type 2)',
+        'Patient age and context may suggest Type 2',
+        'Family history or insulin dependence would clarify'
+      ],
+      ambiguityNote: 'Consider adding "Type 1" or "Type 2" to clarify the diagnosis.',
+      alternativeConsiderations: [
+        { conceptId: '44054006', reason: 'Type 2 is more common in adults (90-95% of cases)' },
+        { conceptId: '46635009', reason: 'Type 1 if patient is younger or insulin-dependent' }
+      ]
+    }),
+
+    'diabetes mellitus': () => ({
+      verdict: 'ambiguous' as const,
+      recommendedConceptId: null,
+      reasoning: `"Diabetes mellitus" without type specification is clinically ambiguous. While the general concept (73211009) is valid, specific coding often requires distinguishing between Type 1 and Type 2.`,
+      keyFactors: [
+        'Generic term covers both types',
+        'Billing and research often require specificity',
+        'Check medication list for insulin vs oral agents'
+      ],
+      ambiguityNote: 'Specify Type 1 or Type 2 for precise SNOMED coding.',
+      alternativeConsiderations: [
+        { conceptId: '44054006', reason: 'Type 2 if on metformin or other oral agents' },
+        { conceptId: '46635009', reason: 'Type 1 if on insulin from diagnosis' }
+      ]
+    }),
+
+    'shortness of breath': () => ({
+      verdict: scoreGap < 0.05 ? 'likely' as const : 'confident' as const,
+      recommendedConceptId: '267036007',
+      reasoning: `"Shortness of breath" maps well to Dyspnea (267036007). While "Difficulty breathing" (230145002) is semantically similar, "Dyspnea" is the preferred clinical term in SNOMED CT and better represents the symptom as described.`,
+      keyFactors: [
+        'Dyspnea is the standard medical terminology',
+        'Higher semantic match with SNOMED preferred terms',
+        'Context suggests respiratory symptom, not mechanical obstruction'
+      ]
+    }),
+
+    'sob': () => ({
+      verdict: 'likely' as const,
+      recommendedConceptId: '267036007',
+      reasoning: `"SOB" is a common abbreviation for "Shortness of Breath" which maps to Dyspnea (267036007). However, abbreviations can be ambiguous - in rare contexts SOB could mean something else.`,
+      keyFactors: [
+        'Standard medical abbreviation for dyspnea',
+        'Context confirms respiratory meaning',
+        'Consider spelling out for clarity'
+      ],
+      ambiguityNote: 'Consider using the full term "shortness of breath" to avoid abbreviation ambiguity.'
+    }),
+
+    'chest pain': () => ({
+      verdict: 'confident' as const,
+      recommendedConceptId: '29857009',
+      reasoning: `"Chest pain" is a clear match for SNOMED concept 29857009. The general "Chest pain" concept is appropriate unless there are specific qualifiers (acute, chronic, pleuritic) that would suggest a more specific concept.`,
+      keyFactors: [
+        'Direct terminology match',
+        'No qualifiers suggesting specific subtype',
+        'Appropriate for initial documentation'
+      ]
+    }),
+
+    'pain': () => ({
+      verdict: 'uncertain' as const,
+      recommendedConceptId: null,
+      reasoning: `The standalone term "pain" is too vague for accurate SNOMED coding. Pain should be qualified with location (chest pain, abdominal pain), character (sharp, dull), or timing to enable proper concept mapping.`,
+      keyFactors: [
+        'No anatomical location specified',
+        'No pain characteristics described',
+        'Multiple possible SNOMED concepts'
+      ],
+      ambiguityNote: 'Specify the location and character of pain (e.g., "chest pain", "sharp abdominal pain").'
+    }),
+
+    'hypertension': () => ({
+      verdict: 'confident' as const,
+      recommendedConceptId: '38341003',
+      reasoning: `"Hypertension" clearly maps to Essential hypertension (38341003). This is the standard SNOMED concept for high blood pressure without secondary cause specified.`,
+      keyFactors: [
+        'Standard clinical terminology',
+        'Primary/essential hypertension assumed unless secondary cause noted',
+        'High confidence match'
+      ]
+    }),
+
+    'htn': () => ({
+      verdict: 'confident' as const,
+      recommendedConceptId: '38341003',
+      reasoning: `"HTN" is the universally recognized abbreviation for Hypertension, mapping to concept 38341003. This abbreviation is unambiguous in clinical contexts.`,
+      keyFactors: [
+        'Standard, unambiguous medical abbreviation',
+        'Context confirms cardiovascular meaning'
+      ]
+    }),
+
+    'copd': () => ({
+      verdict: 'confident' as const,
+      recommendedConceptId: '13645005',
+      reasoning: `"COPD" (Chronic Obstructive Pulmonary Disease) is a well-defined clinical entity with a direct SNOMED mapping (13645005). This abbreviation is unambiguous in medical contexts.`,
+      keyFactors: [
+        'Specific disease entity',
+        'Standard medical abbreviation',
+        'No alternative interpretations in clinical context'
+      ]
+    }),
+
+    'appendectomy': () => ({
+      verdict: 'confident' as const,
+      recommendedConceptId: '80146002',
+      reasoning: `"Appendectomy" has a direct, unambiguous mapping to SNOMED procedure concept 80146002. This is a specific surgical procedure with no alternative interpretations.`,
+      keyFactors: [
+        'Specific surgical procedure',
+        'Direct terminology match',
+        'No qualifier needed'
+      ]
+    }),
+
+    'fever': () => ({
+      verdict: 'confident' as const,
+      recommendedConceptId: '386661006',
+      reasoning: `"Fever" maps directly to SNOMED finding 386661006. This is a clear clinical term with unambiguous meaning.`,
+      keyFactors: [
+        'Standard clinical terminology',
+        'Direct concept match',
+        'Synonymous with pyrexia in SNOMED'
+      ]
+    })
+  };
+
+  // Check for specific explanations
+  for (const [key, explanationFn] of Object.entries(explanations)) {
+    if (mentionLower === key || mentionLower.includes(key)) {
+      return explanationFn();
+    }
+  }
+
+  // Generic explanation based on scores
+  if (scoreGap >= 0.1) {
+    return {
+      verdict: 'confident',
+      recommendedConceptId: first.conceptId,
+      reasoning: `"${mention}" has a strong match to "${first.term}" with a confidence score of ${(first.score * 100).toFixed(0)}%. The score gap to the next candidate is significant (${(scoreGap * 100).toFixed(0)}%), indicating high certainty.`,
+      keyFactors: [
+        `High similarity score (${(first.score * 100).toFixed(0)}%)`,
+        `Clear separation from alternatives`,
+        `Semantic tag "${first.semanticTag}" matches entity type "${entityType}"`
+      ]
+    };
+  } else if (scoreGap >= 0.03) {
+    return {
+      verdict: 'likely',
+      recommendedConceptId: first.conceptId,
+      reasoning: `"${mention}" likely maps to "${first.term}" (${(first.score * 100).toFixed(0)}%), though "${second?.term}" (${(second?.score ? second.score * 100 : 0).toFixed(0)}%) is also a reasonable match. The top candidate is recommended based on slightly higher semantic similarity.`,
+      keyFactors: [
+        `Moderate confidence (${(first.score * 100).toFixed(0)}%)`,
+        `Close alternative exists`,
+        section ? `Context in "${section}" section supports this interpretation` : 'Review context for confirmation'
+      ],
+      alternativeConsiderations: second ? [
+        { conceptId: second.conceptId, reason: `Similar match at ${(second.score * 100).toFixed(0)}%` }
+      ] : undefined
+    };
+  } else {
+    return {
+      verdict: 'ambiguous',
+      recommendedConceptId: null,
+      reasoning: `"${mention}" has multiple equally valid interpretations. "${first.term}" and "${second?.term}" have nearly identical scores (${(first.score * 100).toFixed(0)}% vs ${(second?.score ? second.score * 100 : 0).toFixed(0)}%), making automated selection unreliable.`,
+      keyFactors: [
+        'Multiple concepts match equally well',
+        'Score difference is below confidence threshold',
+        'Clinical context review required'
+      ],
+      ambiguityNote: 'Please review the clinical context and select the most appropriate concept manually.',
+      alternativeConsiderations: candidates.slice(0, 3).map(c => ({
+        conceptId: c.conceptId,
+        reason: `${c.term} (${(c.score * 100).toFixed(0)}%)`
+      }))
+    };
+  }
+}
+
+export async function getExplanation(request: ExplanationRequest): Promise<LLMExplanation> {
+  if (USE_MOCK) {
+    // Simulate LLM thinking time
+    await new Promise(resolve => setTimeout(resolve, 600 + Math.random() * 400));
+    return generateMockExplanation(request);
+  }
+
+  const response = await fetch(`${API_BASE}/explain`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request)
+  });
+
+  if (!response.ok) {
+    throw new Error(`API error: ${response.statusText}`);
+  }
+
+  return response.json();
 }

@@ -272,6 +272,7 @@ function App() {
             <div className="flex-shrink-0">
               <EntityDetailsPanel
                 entity={selectedEntity}
+                noteText={text}
                 onSelectCandidate={selectCandidate}
                 onConfirm={confirmEntity}
                 onSkip={skipEntity}

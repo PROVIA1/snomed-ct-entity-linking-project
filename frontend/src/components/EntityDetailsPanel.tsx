@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import type { Entity, Candidate } from '../types';
 import { getConfidenceColor } from '../utils/ambiguity';
+import { LLMExplanationPanel } from './LLMExplanation';
 
 interface EntityDetailsPanelProps {
   entity: Entity | null;
+  noteText: string;
   onSelectCandidate: (entity: Entity, candidate: Candidate) => void;
   onConfirm: (entity: Entity) => void;
   onSkip: (entity: Entity) => void;
@@ -11,6 +13,7 @@ interface EntityDetailsPanelProps {
 
 export function EntityDetailsPanel({
   entity,
+  noteText,
   onSelectCandidate,
   onConfirm,
   onSkip
@@ -173,6 +176,11 @@ export function EntityDetailsPanel({
               : `Show ${linking.candidates.length - 5} more...`}
           </button>
         )}
+
+        {/* LLM Explanation */}
+        <div className="mt-4">
+          <LLMExplanationPanel entity={entity} noteText={noteText} />
+        </div>
       </div>
 
       {/* Actions */}

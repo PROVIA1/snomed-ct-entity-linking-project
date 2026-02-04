@@ -91,3 +91,26 @@ export interface EditorState {
   isAnalyzing: boolean;
   lastAnalyzedText: string;
 }
+
+// LLM Explanation types
+export type ExplanationVerdict = 'confident' | 'likely' | 'ambiguous' | 'uncertain';
+
+export interface LLMExplanation {
+  verdict: ExplanationVerdict;
+  recommendedConceptId: string | null;
+  reasoning: string;
+  keyFactors: string[];
+  ambiguityNote?: string;
+  alternativeConsiderations?: Array<{
+    conceptId: string;
+    reason: string;
+  }>;
+}
+
+export interface ExplanationRequest {
+  mention: string;
+  context: string;  // Surrounding text
+  section?: string;
+  entityType: string;
+  candidates: Candidate[];
+}
