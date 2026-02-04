@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Entity, Candidate } from '../types';
+import { useState } from 'react';
+import type { Entity, Candidate } from '../types';
 import { getConfidenceColor } from '../utils/ambiguity';
 
 interface EntityDetailsPanelProps {

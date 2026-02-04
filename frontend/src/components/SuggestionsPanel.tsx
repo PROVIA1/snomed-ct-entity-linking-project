@@ -1,5 +1,4 @@
-import React from 'react';
-import { Entity, Suggestion } from '../types';
+import type { Entity, Suggestion } from '../types';
 
 interface SuggestionsPanelProps {
   entities: Entity[];

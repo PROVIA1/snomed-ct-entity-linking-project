@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { Entity, Candidate } from '../types';
+import type { Entity, Candidate } from '../types';
 import { analyzeNote } from '../services/api';
 
 interface UseAnalysisOptions {
@@ -31,7 +31,7 @@ export function useAnalysis(options: UseAnalysisOptions = {}): UseAnalysisResult
   const [error, setError] = useState<string | null>(null);
   const [lastAnalyzedText, setLastAnalyzedText] = useState('');
 
-  const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const analyze = useCallback(async () => {
     if (!text.trim()) {

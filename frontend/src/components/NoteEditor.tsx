@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo } from 'react';
-import { Entity } from '../types';
-import { getConfidenceColor, getEntityTypeColor } from '../utils/ambiguity';
+import type { Entity } from '../types';
+import { getEntityTypeColor } from '../utils/ambiguity';
 
 interface NoteEditorProps {
   text: string;
@@ -127,7 +127,6 @@ export function NoteEditor({
               const hasWarning = entity.ambiguity.isAmbiguous || entity.suggestions.length > 0;
 
               const baseColor = getEntityTypeColor(entity.entityType);
-              const confidenceColor = getConfidenceColor(entity.ambiguity.confidence);
 
               return (
                 <span

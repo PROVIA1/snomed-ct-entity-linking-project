@@ -1,4 +1,4 @@
-import { Entity, AmbiguityInfo, Suggestion, ConfidenceLevel, Candidate } from '../types';
+import type { Entity, AmbiguityInfo, Suggestion, ConfidenceLevel, Candidate } from '../types';
 
 // Thresholds for ambiguity detection
 const SCORE_GAP_THRESHOLD = 0.05;
@@ -19,7 +19,7 @@ export function detectAmbiguity(
   mention: string,
   candidates: Candidate[],
   entityType: string,
-  section?: string
+  _section?: string  // Reserved for future section-aware disambiguation
 ): AmbiguityInfo {
   const reasons: string[] = [];
   let isAmbiguous = false;

@@ -3,7 +3,7 @@ import { NoteEditor } from './components/NoteEditor';
 import { EntityDetailsPanel } from './components/EntityDetailsPanel';
 import { SuggestionsPanel } from './components/SuggestionsPanel';
 import { useAnalysis } from './hooks/useAnalysis';
-import { Entity } from './types';
+import type { Entity } from './types';
 
 // Sample clinical notes for demo
 const SAMPLE_NOTES = [

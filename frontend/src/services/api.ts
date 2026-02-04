@@ -1,4 +1,4 @@
-import { AnalysisResult, Entity, ConceptDetails, AnalyzeRequest } from '../types';
+import type { AnalysisResult, Entity, ConceptDetails, AnalyzeRequest } from '../types';
 import { detectAmbiguity, generateSuggestions } from '../utils/ambiguity';
 
 // Toggle this to use real API when available
