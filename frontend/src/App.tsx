@@ -286,9 +286,9 @@ function App() {
       {/* Main Content */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left: Note Editor (spans 2 columns on large screens) */}
-          <div className="lg:col-span-2">
-            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 h-full">
+          {/* Left: Note Editor + Review Status (spans 2 columns on large screens) */}
+          <div className="lg:col-span-2 flex flex-col gap-4">
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
               <NoteEditor
                 text={text}
                 entities={entities}
@@ -298,6 +298,108 @@ function App() {
                 isAnalyzing={isAnalyzing}
               />
             </div>
+
+            {/* Review Progress & Navigation - below clinical note */}
+            {entities.length > 0 && (
+              <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+                <div className="flex flex-wrap items-center gap-4">
+                  {/* Status summary */}
+                  <div className="flex items-center gap-3">
+                    <h3 className="font-medium text-gray-900">Review Status</h3>
+                    {allReviewed && (
+                      <span className="text-xs px-2 py-1 bg-green-100 text-green-800 rounded-full">
+                        All reviewed
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-3 text-sm">
+                    <div className="flex items-center gap-1 px-2 py-1 bg-green-50 rounded">
+                      <span className="text-green-800 font-medium">{autoAcceptedCount}</span>
+                      <span className="text-green-600 text-xs">auto-accepted</span>
+                    </div>
+                    <div className="flex items-center gap-1 px-2 py-1 bg-amber-50 rounded">
+                      <span className="text-amber-800 font-medium">{reviewedCount}/{needsReviewEntities.length}</span>
+                      <span className="text-amber-600 text-xs">needs review</span>
+                    </div>
+                  </div>
+
+                  {/* Navigation for needs-review entities */}
+                  {needsReviewEntities.length > 0 && (
+                    <div className="flex items-center gap-2 ml-auto">
+                      <button
+                        onClick={goToPreviousNeedsReview}
+                        className="flex items-center gap-1 px-2 py-1 text-sm font-medium text-gray-700 bg-gray-100 rounded hover:bg-gray-200 transition-colors"
+                        title="Previous (Left Arrow)"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                        </svg>
+                      </button>
+                      <span className="text-sm text-gray-600 min-w-[3rem] text-center">
+                        {isInReviewList ? currentReviewIndex : '-'} / {needsReviewEntities.length}
+                      </span>
+                      <button
+                        onClick={goToNextNeedsReview}
+                        className="flex items-center gap-1 px-2 py-1 text-sm font-medium text-gray-700 bg-gray-100 rounded hover:bg-gray-200 transition-colors"
+                        title="Next (Right Arrow)"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                        </svg>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Horizontal list of entities needing review */}
+                {needsReviewEntities.length > 0 && (
+                  <div className="mt-3 pt-3 border-t border-gray-100">
+                    <div className="flex flex-wrap gap-2">
+                      {needsReviewEntities.map(entity => {
+                        const isSelected = selectedEntity?.id === entity.id;
+                        const isReviewed = entity.userSelection?.confirmed;
+                        const isSkipped = entity.userSelection && !entity.userSelection.confirmed;
+
+                        return (
+                          <button
+                            key={entity.id}
+                            onClick={() => handleEntityClick(entity)}
+                            className={`
+                              px-2 py-1 rounded text-sm flex items-center gap-1 transition-colors
+                              ${isSelected ? 'bg-blue-100 text-blue-900 ring-1 ring-blue-400' : 'bg-gray-50 hover:bg-gray-100'}
+                              ${isReviewed ? 'opacity-50' : ''}
+                            `}
+                          >
+                            <span>"{entity.mention}"</span>
+                            {isReviewed && (
+                              <svg className="w-3 h-3 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                              </svg>
+                            )}
+                            {isSkipped && (
+                              <span className="text-xs text-gray-400">-</span>
+                            )}
+                            {entity.ambiguity.isAmbiguous && !isReviewed && !isSkipped && (
+                              <span className="text-xs text-amber-600">!</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {needsReviewEntities.length === 0 && entities.length > 0 && (
+                  <div className="mt-2 flex items-center gap-2 text-sm text-green-700">
+                    <svg className="w-5 h-5 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    All entities have high confidence mappings!
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Right column */}
@@ -310,122 +412,6 @@ function App() {
                 onEntityClick={(entityId) => setSelectedEntityId(entityId)}
               />
             </div>
-
-            {/* Review Progress & Navigation */}
-            {entities.length > 0 && (
-              <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-                {/* Status summary */}
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="font-medium text-gray-900">Review Status</h3>
-                  {allReviewed && (
-                    <span className="text-xs px-2 py-1 bg-green-100 text-green-800 rounded-full">
-                      All reviewed
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 text-sm mb-4">
-                  <div className="bg-green-50 rounded-lg p-2">
-                    <div className="text-green-800 font-medium">{autoAcceptedCount}</div>
-                    <div className="text-green-600 text-xs">Auto-accepted</div>
-                  </div>
-                  <div className="bg-amber-50 rounded-lg p-2">
-                    <div className="text-amber-800 font-medium">
-                      {reviewedCount} / {needsReviewEntities.length}
-                    </div>
-                    <div className="text-amber-600 text-xs">Needs review</div>
-                  </div>
-                </div>
-
-                {/* Navigation for needs-review entities */}
-                {needsReviewEntities.length > 0 && (
-                  <>
-                    <div className="flex items-center justify-between">
-                      <button
-                        onClick={goToPreviousNeedsReview}
-                        className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
-                        title="Previous (Left Arrow)"
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                        </svg>
-                        Prev
-                      </button>
-
-                      <span className="text-sm text-gray-600">
-                        {isInReviewList ? currentReviewIndex : '-'} / {needsReviewEntities.length}
-                      </span>
-
-                      <button
-                        onClick={goToNextNeedsReview}
-                        className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
-                        title="Next (Right Arrow)"
-                      >
-                        Next
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                        </svg>
-                      </button>
-                    </div>
-                    <p className="text-xs text-gray-400 text-center mt-2">
-                      Arrow keys navigate, Enter confirms
-                    </p>
-                  </>
-                )}
-
-                {/* List of entities needing review */}
-                {needsReviewEntities.length > 0 && (
-                  <div className="mt-4 border-t border-gray-100 pt-3">
-                    <h4 className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-2">
-                      Needs Attention
-                    </h4>
-                    <div className="space-y-1 max-h-32 overflow-y-auto">
-                      {needsReviewEntities.map(entity => {
-                        const isSelected = selectedEntity?.id === entity.id;
-                        const isReviewed = entity.userSelection?.confirmed;
-                        const isSkipped = entity.userSelection && !entity.userSelection.confirmed;
-
-                        return (
-                          <button
-                            key={entity.id}
-                            onClick={() => handleEntityClick(entity)}
-                            className={`
-                              w-full text-left px-2 py-1.5 rounded text-sm flex items-center justify-between
-                              ${isSelected ? 'bg-blue-100 text-blue-900' : 'hover:bg-gray-50'}
-                              ${isReviewed ? 'opacity-50' : ''}
-                            `}
-                          >
-                            <span className="truncate">"{entity.mention}"</span>
-                            <span className="flex items-center gap-1">
-                              {isReviewed && (
-                                <svg className="w-4 h-4 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                                </svg>
-                              )}
-                              {isSkipped && (
-                                <span className="text-xs text-gray-400">skipped</span>
-                              )}
-                              {entity.ambiguity.isAmbiguous && !isReviewed && !isSkipped && (
-                                <span className="text-xs px-1 py-0.5 bg-amber-100 text-amber-700 rounded">!</span>
-                              )}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {needsReviewEntities.length === 0 && entities.length > 0 && (
-                  <div className="text-center py-4 text-sm text-green-700">
-                    <svg className="w-8 h-8 mx-auto mb-2 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                    All entities have high confidence mappings!
-                  </div>
-                )}
-              </div>
-            )}
 
             {/* Entity Details Panel */}
             <div className="flex-1 min-h-0">
