@@ -20,7 +20,7 @@ export interface EntityLinkingResponse {
   processingTimeMs: number;
 }
 
-export type EntityType = 'Clinical finding' | 'Body structure' | 'Procedure';
+export type EntityType = string;
 
 export interface Annotation {
   entityKey: string;

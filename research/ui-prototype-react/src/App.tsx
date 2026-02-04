@@ -1,25 +1,47 @@
 import { useState, useCallback, useEffect } from 'react';
 import { LinkedEntity, EntityLinkingResponse } from './types';
-import { linkEntities, EXAMPLE_TEXTS } from './services/mockService';
+import { linkEntities, checkApiHealth, EXAMPLE_TEXTS } from './services/api';
 import { EntityText } from './components/EntityText';
 import { SettingsBar } from './components/SettingsBar';
 import { ProgressBar } from './components/ProgressBar';
 import { ConceptGraph } from './components/ConceptGraph';
-import { Loader2, Search, Activity, Download, CheckCheck } from 'lucide-react';
+import { Loader2, Search, Activity, Download, CheckCheck, AlertCircle, Wifi, WifiOff } from 'lucide-react';
+
+type ApiStatus = 'checking' | 'ready' | 'starting' | 'offline';
 
 function App() {
   const [inputText, setInputText] = useState(EXAMPLE_TEXTS[0]);
   const [result, setResult] = useState<EntityLinkingResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [annotations, setAnnotations] = useState<Record<string, string>>({});
   const [topK, setTopK] = useState(5);
   const [threshold, setThreshold] = useState(0.5);
   const [activeEntityKey, setActiveEntityKey] = useState<string | null>(null);
   const [showInput, setShowInput] = useState(true);
   const [graphConceptId, setGraphConceptId] = useState<string | null>(null);
+  const [apiStatus, setApiStatus] = useState<ApiStatus>('checking');
 
   const getEntityKey = (entity: LinkedEntity) =>
     `${entity.start}_${entity.end}_${entity.mention}`;
+
+  // Check API health on mount and periodically
+  useEffect(() => {
+    const checkHealth = async () => {
+      const health = await checkApiHealth();
+      if (!health) {
+        setApiStatus('offline');
+      } else if (health.status === 'healthy' && health.models_loaded) {
+        setApiStatus('ready');
+      } else {
+        setApiStatus('starting');
+      }
+    };
+
+    checkHealth();
+    const interval = setInterval(checkHealth, 5000);
+    return () => clearInterval(interval);
+  }, []);
 
   // Sort entities by confidence (lowest first for review efficiency)
   const sortedEntities = result?.entities
@@ -48,6 +70,7 @@ function App() {
 
   const handleProcess = useCallback(async () => {
     setIsLoading(true);
+    setError(null);
     setActiveEntityKey(null);
     setAnnotations({});
     setShowInput(false);
@@ -63,8 +86,10 @@ function App() {
         );
         setActiveEntityKey(getEntityKey(sorted[0]));
       }
-    } catch (error) {
-      console.error('Error processing text:', error);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      setError(message);
+      setShowInput(true);
     } finally {
       setIsLoading(false);
     }
@@ -160,6 +185,39 @@ function App() {
   const reviewedCount = Object.keys(annotations).length;
   const totalCount = result?.entities.length ?? 0;
 
+  const apiStatusBadge = () => {
+    switch (apiStatus) {
+      case 'checking':
+        return (
+          <span className="flex items-center gap-1.5 text-xs text-slate-500">
+            <Loader2 className="w-3 h-3 animate-spin" />
+            Checking API...
+          </span>
+        );
+      case 'ready':
+        return (
+          <span className="flex items-center gap-1.5 text-xs text-emerald-600">
+            <Wifi className="w-3 h-3" />
+            API Ready
+          </span>
+        );
+      case 'starting':
+        return (
+          <span className="flex items-center gap-1.5 text-xs text-amber-600">
+            <Loader2 className="w-3 h-3 animate-spin" />
+            API Starting...
+          </span>
+        );
+      case 'offline':
+        return (
+          <span className="flex items-center gap-1.5 text-xs text-rose-600">
+            <WifiOff className="w-3 h-3" />
+            API Offline
+          </span>
+        );
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50">
       {/* Header */}
@@ -171,6 +229,9 @@ function App() {
               <h1 className="text-lg font-semibold text-slate-800">
                 SNOMED Entity Linker
               </h1>
+              <div className="ml-2 pl-3 border-l border-slate-200">
+                {apiStatusBadge()}
+              </div>
             </div>
 
             {result && (
@@ -210,10 +271,27 @@ function App() {
           onExampleSelect={(text) => {
             setInputText(text);
             setResult(null);
+            setError(null);
             setShowInput(true);
             setGraphConceptId(null);
           }}
         />
+
+        {/* Error Alert */}
+        {error && (
+          <div className="mt-6 p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-rose-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <p className="font-medium text-rose-800">Error</p>
+              <p className="text-sm text-rose-700 mt-1">{error}</p>
+              {apiStatus === 'offline' && (
+                <p className="text-sm text-rose-600 mt-2">
+                  Make sure the API is running: <code className="bg-rose-100 px-1 rounded">python run_api.py</code>
+                </p>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Input Area */}
         {showInput && (
@@ -227,13 +305,13 @@ function App() {
             />
             <button
               onClick={handleProcess}
-              disabled={isLoading || !inputText.trim()}
+              disabled={isLoading || !inputText.trim() || apiStatus === 'offline'}
               className="mt-4 w-full bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-medium py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
             >
               {isLoading ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  Processing...
+                  {apiStatus === 'starting' ? 'Waiting for API...' : 'Processing...'}
                 </>
               ) : (
                 <>
@@ -242,6 +320,11 @@ function App() {
                 </>
               )}
             </button>
+            {apiStatus === 'starting' && (
+              <p className="mt-3 text-sm text-amber-600 text-center">
+                API is loading models. First request may take 30-60 seconds.
+              </p>
+            )}
           </div>
         )}
 
@@ -342,7 +425,7 @@ function App() {
 
       {/* Footer */}
       <footer className={`fixed bottom-0 left-0 bg-white border-t border-slate-200 py-2 text-center text-xs text-slate-400 transition-all ${graphConceptId ? 'right-[700px]' : 'right-0'}`}>
-        Prototype with mock data · Production: GLiNER + KRISSBERT
+        GLiNER + KRISSBERT Pipeline · API at localhost:8000
       </footer>
     </div>
   );
