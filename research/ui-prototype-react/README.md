@@ -2,6 +2,8 @@
 
 React UI for extracting clinical entities and linking them to SNOMED CT concepts.
 
+![UI Screenshot](ui-screenshot.png)
+
 ## Prerequisites
 
 1. **Qdrant** running with indexed SNOMED embeddings
