@@ -20,6 +20,7 @@ function App() {
   const [activeEntityKey, setActiveEntityKey] = useState<string | null>(null);
   const [showInput, setShowInput] = useState(true);
   const [graphConceptId, setGraphConceptId] = useState<string | null>(null);
+  const [graphPanelWidth, setGraphPanelWidth] = useState(0);
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking');
 
   const getEntityKey = (entity: LinkedEntity) =>
@@ -263,7 +264,10 @@ function App() {
         </div>
       </header>
 
-      <main className={`max-w-5xl mx-auto px-6 py-8 transition-all ${graphConceptId ? 'mr-[700px]' : ''}`}>
+      <main
+        className="max-w-5xl mx-auto px-6 py-8 transition-all"
+        style={{ marginRight: graphPanelWidth > 0 ? graphPanelWidth : undefined }}
+      >
         {/* Settings Bar */}
         <SettingsBar
           topK={topK}
@@ -456,10 +460,14 @@ function App() {
         conceptId={graphConceptId}
         onClose={() => setGraphConceptId(null)}
         onNavigate={setGraphConceptId}
+        onWidthChange={setGraphPanelWidth}
       />
 
       {/* Footer */}
-      <footer className={`fixed bottom-0 left-0 bg-white border-t border-slate-200 py-2 text-center text-xs text-slate-400 transition-all ${graphConceptId ? 'right-[700px]' : 'right-0'}`}>
+      <footer
+        className="fixed bottom-0 left-0 bg-white border-t border-slate-200 py-2 text-center text-xs text-slate-400 transition-all"
+        style={{ right: graphPanelWidth > 0 ? graphPanelWidth : 0 }}
+      >
         GLiNER + KRISSBERT Pipeline · API at localhost:8000
       </footer>
     </div>

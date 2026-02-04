@@ -76,6 +76,7 @@ interface ConceptGraphProps {
   conceptId: string | null;
   onClose: () => void;
   onNavigate: (conceptId: string) => void;
+  onWidthChange?: (width: number) => void;
 }
 
 interface NodePosition {
@@ -85,10 +86,12 @@ interface NodePosition {
   level: 'parent' | 'current' | 'child' | 'attribute';
 }
 
-const NODE_WIDTH = 180;
-const NODE_HEIGHT = 60;
-const LEVEL_GAP = 120;
+const NODE_WIDTH = 200;
+const NODE_HEIGHT = 56;
+const COLUMN_GAP = 240;
 const PANEL_WIDTH = 700;
+const MIN_PANEL_WIDTH = 500;
+const MAX_PANEL_WIDTH = 1200;
 
 function TreeNode({
   node,
@@ -180,18 +183,26 @@ function ConnectionLine({
   x2,
   y2,
   type = 'hierarchy',
+  horizontal = true,
 }: {
   x1: number;
   y1: number;
   x2: number;
   y2: number;
   type?: 'hierarchy' | 'attribute';
+  horizontal?: boolean;
 }) {
   const isHierarchy = type === 'hierarchy';
 
-  // Create a curved path
-  const midY = (y1 + y2) / 2;
-  const path = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+  // Create a curved path - horizontal or vertical
+  let path: string;
+  if (horizontal) {
+    const midX = (x1 + x2) / 2;
+    path = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+  } else {
+    const midY = (y1 + y2) / 2;
+    path = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+  }
 
   return (
     <>
@@ -267,15 +278,53 @@ function LevelLabel({ x, y, label, color = '#94a3b8' }: { x: number; y: number; 
   );
 }
 
-export function ConceptGraph({ conceptId, onClose, onNavigate }: ConceptGraphProps) {
+export function ConceptGraph({ conceptId, onClose, onNavigate, onWidthChange }: ConceptGraphProps) {
   const [hierarchy, setHierarchy] = useState<ConceptHierarchy | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [panelWidth, setPanelWidth] = useState(PANEL_WIDTH);
+  const [isResizing, setIsResizing] = useState(false);
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  // Handle panel resize
+  useEffect(() => {
+    if (!isResizing) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const newWidth = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, window.innerWidth - e.clientX));
+      setPanelWidth(newWidth);
+      onWidthChange?.(newWidth);
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(false);
+    };
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    document.body.style.cursor = 'ew-resize';
+    document.body.style.userSelect = 'none';
+
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizing, onWidthChange]);
+
+  // Notify parent of initial width
+  useEffect(() => {
+    if (conceptId) {
+      onWidthChange?.(panelWidth);
+    } else {
+      onWidthChange?.(0);
+    }
+  }, [conceptId, onWidthChange, panelWidth]);
 
   useEffect(() => {
     if (!conceptId) {
@@ -344,36 +393,58 @@ export function ConceptGraph({ conceptId, onClose, onNavigate }: ConceptGraphPro
 
   if (!conceptId) return null;
 
-  // Calculate node positions
+  // Calculate node positions - HORIZONTAL LAYOUT (left to right: Parents -> Current -> Children)
   const positions: NodePosition[] = [];
   const connections: Array<{ from: NodePosition; to: NodePosition; type: 'hierarchy' | 'attribute'; label?: string }> = [];
 
-  const svgWidth = PANEL_WIDTH - 40;
-  const centerX = svgWidth / 2;
+  const hasChildren = (hierarchy?.children.length || 0) > 0;
+  const hasParents = (hierarchy?.parents.length || 0) > 0;
+  const hasAttributes = (hierarchy?.attributes.length || 0) > 0;
+
+  // Calculate number of columns needed
+  const numColumns = 1 + (hasParents ? 1 : 0) + (hasChildren ? 1 : 0);
+  const svgWidth = Math.max(panelWidth - 40, numColumns * COLUMN_GAP + 100);
+
+  // Calculate max vertical items in any column
+  const maxItems = Math.max(
+    hierarchy?.parents.length || 0,
+    hierarchy?.children.length || 0,
+    1
+  );
+  const rowSpacing = NODE_HEIGHT + 20;
+  const svgHeight = Math.max(300, maxItems * rowSpacing + 120 + (hasAttributes ? 100 : 0));
+
+  const centerY = (svgHeight - (hasAttributes ? 80 : 0)) / 2;
 
   if (hierarchy) {
-    let currentY = 70;
+    // Calculate column X positions - center concept in middle, parents left, children right
+    let currentX = svgWidth / 2;
 
-    // Parents (top level)
-    if (hierarchy.parents.length > 0) {
-      currentY = 90;
-      const parentSpacing = Math.min(220, (svgWidth - 60) / hierarchy.parents.length);
-      const parentsWidth = parentSpacing * hierarchy.parents.length;
-      const parentStartX = (svgWidth - parentsWidth) / 2 + parentSpacing / 2;
-
-      hierarchy.parents.forEach((parent, i) => {
-        const x = parentStartX + parentSpacing * i;
-        positions.push({ x, y: currentY, node: parent, level: 'parent' });
-      });
-      currentY += LEVEL_GAP;
-    } else {
-      currentY = 60;
+    // Adjust center position based on what columns we have
+    if (hasParents && hasChildren) {
+      currentX = svgWidth / 2;
+    } else if (hasParents) {
+      currentX = svgWidth / 2 + COLUMN_GAP / 2;
+    } else if (hasChildren) {
+      currentX = svgWidth / 2 - COLUMN_GAP / 2;
     }
 
-    // Current concept (center)
+    // Parents (left column)
+    if (hierarchy.parents.length > 0) {
+      const parentCount = hierarchy.parents.length;
+      const parentHeight = parentCount * rowSpacing;
+      const parentStartY = centerY - parentHeight / 2 + rowSpacing / 2;
+
+      hierarchy.parents.forEach((parent, i) => {
+        const y = parentStartY + i * rowSpacing;
+        positions.push({ x: currentX - COLUMN_GAP, y, node: parent, level: 'parent' });
+      });
+    }
+
+    // Current concept (center column)
     const currentPos: NodePosition = {
-      x: centerX,
-      y: currentY,
+      x: currentX,
+      y: centerY,
       node: hierarchy.concept,
       level: 'current',
     };
@@ -386,31 +457,29 @@ export function ConceptGraph({ conceptId, onClose, onNavigate }: ConceptGraphPro
         connections.push({ from: parentPos, to: currentPos, type: 'hierarchy' });
       });
 
-    currentY += LEVEL_GAP;
-
-    // Children (bottom level)
+    // Children (right column)
     if (hierarchy.children.length > 0) {
-      const childSpacing = Math.min(220, (svgWidth - 60) / hierarchy.children.length);
-      const childrenWidth = childSpacing * hierarchy.children.length;
-      const childStartX = (svgWidth - childrenWidth) / 2 + childSpacing / 2;
+      const childCount = hierarchy.children.length;
+      const childHeight = childCount * rowSpacing;
+      const childStartY = centerY - childHeight / 2 + rowSpacing / 2;
 
       hierarchy.children.forEach((child, i) => {
-        const x = childStartX + childSpacing * i;
-        const childPos: NodePosition = { x, y: currentY, node: child, level: 'child' };
+        const y = childStartY + i * rowSpacing;
+        const childPos: NodePosition = { x: currentX + COLUMN_GAP, y, node: child, level: 'child' };
         positions.push(childPos);
         connections.push({ from: currentPos, to: childPos, type: 'hierarchy' });
       });
     }
 
-    // Attributes (to the right of current)
+    // Attributes (below current concept)
     if (hierarchy.attributes.length > 0) {
-      const attrX = svgWidth - 100;
-      const attrStartY = currentPos.y - ((hierarchy.attributes.length - 1) * (NODE_HEIGHT + 20)) / 2;
+      const attrStartX = currentX - ((hierarchy.attributes.length - 1) * (NODE_WIDTH + 20)) / 2;
+      const attrY = svgHeight - NODE_HEIGHT - 20;
 
       hierarchy.attributes.forEach((attr, i) => {
         const attrPos: NodePosition = {
-          x: attrX,
-          y: attrStartY + i * (NODE_HEIGHT + 20),
+          x: attrStartX + i * (NODE_WIDTH + 20),
+          y: attrY,
           node: attr.target,
           level: 'attribute',
         };
@@ -425,20 +494,23 @@ export function ConceptGraph({ conceptId, onClose, onNavigate }: ConceptGraphPro
     }
   }
 
-  const hasChildren = (hierarchy?.children.length || 0) > 0;
-  const hasParents = (hierarchy?.parents.length || 0) > 0;
-  const svgHeight = hasParents && hasChildren ? 380 : hasParents || hasChildren ? 280 : 180;
-
-  // Calculate label positions
-  const parentLabelY = hasParents ? 45 : 0;
-  const currentLabelY = hasParents ? 45 + LEVEL_GAP : 20;
-  const childLabelY = hasParents ? 45 + LEVEL_GAP * 2 : 20 + LEVEL_GAP;
+  // Calculate column label X positions
+  const currentNodePos = positions.find(p => p.level === 'current');
+  const parentLabelX = hasParents && currentNodePos ? currentNodePos.x - COLUMN_GAP : 0;
+  const currentLabelX = currentNodePos?.x || svgWidth / 2;
+  const childLabelX = hasChildren && currentNodePos ? currentNodePos.x + COLUMN_GAP : 0;
 
   return (
     <div
       className="fixed inset-y-0 right-0 bg-slate-50 shadow-2xl border-l border-slate-200 z-50 flex flex-col animate-in"
-      style={{ width: PANEL_WIDTH }}
+      style={{ width: panelWidth }}
     >
+      {/* Resize handle */}
+      <div
+        className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-blue-500/20 active:bg-blue-500/30 transition-colors z-10"
+        onMouseDown={() => setIsResizing(true)}
+        title="Drag to resize"
+      />
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 bg-white">
         <div className="flex items-center gap-2">
@@ -526,45 +598,54 @@ export function ConceptGraph({ conceptId, onClose, onNavigate }: ConceptGraphPro
             </defs>
             <rect x={-pan.x} y={-pan.y} width="100%" height="100%" fill="url(#grid)" />
 
-            {/* Level labels - centered above each row */}
+            {/* Column labels - at top of each column */}
             {hasParents && (
-              <LevelLabel x={centerX} y={parentLabelY} label="PARENTS" />
+              <LevelLabel x={parentLabelX} y={30} label="PARENTS" />
             )}
-            <LevelLabel x={centerX} y={currentLabelY} label="SELECTED" color="#3b82f6" />
+            <LevelLabel x={currentLabelX} y={30} label="SELECTED" color="#3b82f6" />
             {hasChildren && (
-              <LevelLabel x={centerX} y={childLabelY} label="CHILDREN" />
+              <LevelLabel x={childLabelX} y={30} label="CHILDREN" />
             )}
 
             {/* Connection lines */}
-            {connections.map((conn, i) => (
-              <g key={i}>
-                <ConnectionLine
-                  x1={conn.from.x}
-                  y1={conn.from.y + NODE_HEIGHT / 2}
-                  x2={conn.to.x}
-                  y2={conn.to.y - NODE_HEIGHT / 2}
-                  type={conn.type}
-                />
-                {conn.label && (
-                  <RelationshipLabel
-                    x={(conn.from.x + conn.to.x) / 2 + 20}
-                    y={(conn.from.y + conn.to.y) / 2 + 5}
-                    label={conn.label}
+            {connections.map((conn, i) => {
+              const isHorizontal = conn.type === 'hierarchy';
+              const fromX = conn.from.x + (isHorizontal ? NODE_WIDTH / 2 : 0);
+              const fromY = conn.from.y + (isHorizontal ? 0 : NODE_HEIGHT / 2);
+              const toX = conn.to.x + (isHorizontal ? -NODE_WIDTH / 2 : 0);
+              const toY = conn.to.y + (isHorizontal ? 0 : -NODE_HEIGHT / 2);
+
+              return (
+                <g key={i}>
+                  <ConnectionLine
+                    x1={fromX}
+                    y1={fromY}
+                    x2={toX}
+                    y2={toY}
+                    type={conn.type}
+                    horizontal={isHorizontal}
                   />
-                )}
-              </g>
-            ))}
+                  {conn.label && (
+                    <RelationshipLabel
+                      x={(conn.from.x + conn.to.x) / 2}
+                      y={(conn.from.y + conn.to.y) / 2}
+                      label={conn.label}
+                    />
+                  )}
+                </g>
+              );
+            })}
 
             {/* "is-a" labels on hierarchy connections */}
             {connections.filter(c => c.type === 'hierarchy').map((conn, i) => {
               const midX = (conn.from.x + conn.to.x) / 2;
-              const midY = (conn.from.y + conn.to.y) / 2 + 15;
-              const offset = conn.from.x !== conn.to.x ? 15 : 20;
+              const midY = (conn.from.y + conn.to.y) / 2 - 8;
               return (
                 <text
                   key={`label-${i}`}
-                  x={midX + offset}
+                  x={midX}
                   y={midY}
+                  textAnchor="middle"
                   fontSize={10}
                   fill="#94a3b8"
                   fontStyle="italic"
