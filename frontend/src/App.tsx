@@ -7,12 +7,33 @@ import { ProgressBar } from './components/ProgressBar';
 import { ConceptGraph } from './components/ConceptGraph';
 import { SuggestionsPanel } from './components/SuggestionsPanel';
 import { ChatPanel } from './components/ChatPanel';
+import { AISettingsModal } from './components/AISettingsModal';
+import { AIProvider, useAI } from './contexts/AIContext';
 import { exportAnnotations, downloadJson } from './utils/export';
-import { Loader2, Search, Activity, Download, CheckCheck, AlertCircle, Wifi, WifiOff } from 'lucide-react';
+import { Loader2, Search, Activity, Download, CheckCheck, AlertCircle, Wifi, WifiOff, Sparkles } from 'lucide-react';
 
 type ApiStatus = 'checking' | 'ready' | 'starting' | 'offline';
 
-function App() {
+function AISettingsButton() {
+  const { settings, openModal } = useAI();
+
+  return (
+    <button
+      onClick={openModal}
+      className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+        settings.isConfigured
+          ? 'text-indigo-600 bg-indigo-50 hover:bg-indigo-100'
+          : 'text-slate-500 bg-slate-100 hover:bg-slate-200'
+      }`}
+      title="Configure AI settings"
+    >
+      <Sparkles className="w-3.5 h-3.5" />
+      {settings.isConfigured ? 'AI Ready' : 'Configure AI'}
+    </button>
+  );
+}
+
+function AppContent() {
   const [inputText, setInputText] = useState('');
   const [result, setResult] = useState<EntityLinkingResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -215,6 +236,9 @@ function App() {
               </h1>
               <div className="ml-2 pl-3 border-l border-slate-200">
                 {apiStatusBadge()}
+              </div>
+              <div className="ml-2 pl-3 border-l border-slate-200">
+                <AISettingsButton />
               </div>
             </div>
 
@@ -468,7 +492,18 @@ function App() {
       >
         GLiNER + KRISSBERT Pipeline · API at localhost:8000
       </footer>
+
+      {/* AI Settings Modal */}
+      <AISettingsModal />
     </div>
+  );
+}
+
+function App() {
+  return (
+    <AIProvider>
+      <AppContent />
+    </AIProvider>
   );
 }
 
