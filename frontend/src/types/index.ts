@@ -114,3 +114,23 @@ export interface ExplanationRequest {
   entityType: string;
   candidates: Candidate[];
 }
+
+// Document-level AI Chat types
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: Date;
+}
+
+export interface ChatRequest {
+  message: string;
+  noteText: string;
+  entities: Entity[];
+  conversationHistory: ChatMessage[];
+}
+
+export interface ChatResponse {
+  message: string;
+  relatedEntities?: string[];  // Entity IDs that are relevant to the response
+}
