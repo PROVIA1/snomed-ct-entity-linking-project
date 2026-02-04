@@ -1,4 +1,4 @@
-import type { AnalysisResult, Entity, ConceptDetails, AnalyzeRequest, LLMExplanation, ExplanationRequest, ChatRequest, ChatResponse, ChatAction } from '../types';
+import type { AnalysisResult, Entity, ConceptDetails, AnalyzeRequest, LLMExplanation, ExplanationRequest, ChatRequest, ChatResponse } from '../types';
 import { detectAmbiguity, generateSuggestions } from '../utils/ambiguity';
 
 // Toggle this to use real API when available
