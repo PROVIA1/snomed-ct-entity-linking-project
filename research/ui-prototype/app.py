@@ -144,12 +144,11 @@ def render_entity_annotation_panel(entity: LinkedEntity):
 
     # Build options for radio selection
     options = []
-    for i, c in enumerate(entity.candidates):
+    for c in entity.candidates:
         score_pct = f"{c.score * 100:.1f}%"
-        score_color = get_score_color(c.score)
         options.append({
             "concept_id": c.concept_id,
-            "label": f"{c.term}",
+            "label": c.term,
             "sublabel": f"SCTID: {c.concept_id} | {c.fsn} | Score: {score_pct}",
             "score": c.score,
         })
@@ -162,49 +161,40 @@ def render_entity_annotation_panel(entity: LinkedEntity):
                 current_idx = i
                 break
 
-    # Radio selection with custom formatting
+    # Radio selection
     st.markdown("**Select the correct SNOMED concept:**")
 
-    for i, opt in enumerate(options):
+    # Use radio buttons for single selection
+    selected_idx = st.radio(
+        "Select concept",
+        options=range(len(options)),
+        index=current_idx,
+        format_func=lambda i: f"{options[i]['label']} ({options[i]['score']*100:.0f}%)",
+        key=f"radio_{key}",
+        label_visibility="collapsed",
+    )
+
+    # Show details for selected option
+    if selected_idx is not None:
+        opt = options[selected_idx]
         score_color = get_score_color(opt["score"])
-        col1, col2 = st.columns([0.05, 0.95])
+        st.markdown(
+            f'''<div style="
+                background-color: #f8f9fa;
+                border: 1px solid #dee2e6;
+                border-radius: 6px;
+                padding: 10px 12px;
+                margin-top: 8px;
+            ">
+                <small style="color: #666;">{opt["sublabel"]}</small>
+            </div>''',
+            unsafe_allow_html=True,
+        )
 
-        with col1:
-            is_selected = st.checkbox(
-                "",
-                value=(i == current_idx),
-                key=f"radio_{key}_{i}",
-                label_visibility="collapsed",
-            )
-
-        with col2:
-            st.markdown(
-                f'''<div style="
-                    background-color: {'#e8f5e9' if i == current_idx else '#f8f9fa'};
-                    border: 1px solid {'#4caf50' if i == current_idx else '#dee2e6'};
-                    border-radius: 6px;
-                    padding: 8px 12px;
-                    margin-bottom: 4px;
-                    cursor: pointer;
-                ">
-                    <strong>{opt["label"]}</strong>
-                    <span style="
-                        background-color: {score_color};
-                        color: white;
-                        padding: 2px 8px;
-                        border-radius: 12px;
-                        font-size: 0.8em;
-                        margin-left: 8px;
-                    ">{opt["score"]*100:.0f}%</span>
-                    <br/>
-                    <small style="color: #666;">{opt["sublabel"]}</small>
-                </div>''',
-                unsafe_allow_html=True,
-            )
-
-        if is_selected and (key not in st.session_state.annotations or
-                           st.session_state.annotations[key] != opt["concept_id"]):
-            st.session_state.annotations[key] = opt["concept_id"]
+        # Update annotation if changed
+        new_concept_id = opt["concept_id"]
+        if key not in st.session_state.annotations or st.session_state.annotations[key] != new_concept_id:
+            st.session_state.annotations[key] = new_concept_id
             st.rerun()
 
 
