@@ -515,3 +515,150 @@ export async function getExplanation(request: ExplanationRequest): Promise<LLMEx
 
   return response.json();
 }
+
+// Document-level AI Chat
+function generateMockChatResponse(request: ChatRequest): ChatResponse {
+  const { message, entities } = request;
+  const messageLower = message.toLowerCase();
+
+  // Count entities by type and status
+  const findings = entities.filter(e => e.entityType === 'finding');
+  const procedures = entities.filter(e => e.entityType === 'procedure');
+  const bodyStructures = entities.filter(e => e.entityType === 'body structure');
+  const ambiguous = entities.filter(e => e.ambiguity.isAmbiguous);
+  const confirmed = entities.filter(e => e.userSelection?.confirmed);
+
+  // Pattern-based responses
+  if (messageLower.includes('summary') || messageLower.includes('overview')) {
+    return {
+      message: `**Document Summary**\n\nI found **${entities.length} clinical entities** in this note:\n\n` +
+        `- **${findings.length}** clinical findings\n` +
+        `- **${procedures.length}** procedures\n` +
+        `- **${bodyStructures.length}** body structures\n\n` +
+        (ambiguous.length > 0
+          ? `**${ambiguous.length} entities need attention** due to ambiguity (${ambiguous.map(e => `"${e.mention}"`).join(', ')}).`
+          : 'All entities have clear mappings.') +
+        (confirmed.length > 0 ? `\n\n${confirmed.length} of ${entities.length} entities have been confirmed.` : ''),
+      relatedEntities: ambiguous.map(e => e.id)
+    };
+  }
+
+  if (messageLower.includes('ambiguous') || messageLower.includes('unclear') || messageLower.includes('problem')) {
+    if (ambiguous.length === 0) {
+      return {
+        message: 'Great news! All detected entities have clear SNOMED-CT mappings with high confidence. No ambiguous terms were found.'
+      };
+    }
+    return {
+      message: `**Ambiguous Entities**\n\nI found **${ambiguous.length} ambiguous terms** that need your review:\n\n` +
+        ambiguous.map(e => {
+          const reasons = e.ambiguity.reasons.join(', ');
+          return `- **"${e.mention}"** - ${reasons}. Top candidate: ${e.linking.topTerm} (${(e.linking.topScore * 100).toFixed(0)}%)`;
+        }).join('\n') +
+        '\n\nClick on each highlighted term to see candidate concepts and select the correct one.',
+      relatedEntities: ambiguous.map(e => e.id)
+    };
+  }
+
+  if (messageLower.includes('diabetes')) {
+    const diabetesEntities = entities.filter(e => e.mention.toLowerCase().includes('diabetes'));
+    if (diabetesEntities.length > 0) {
+      return {
+        message: `**About "diabetes" in this note**\n\nThe term "diabetes" appears without type specification. In SNOMED-CT, diabetes can map to:\n\n` +
+          `- **Diabetes mellitus (73211009)** - generic term\n` +
+          `- **Type 2 diabetes mellitus (44054006)** - most common in adults\n` +
+          `- **Type 1 diabetes mellitus (46635009)** - autoimmune, insulin-dependent\n\n` +
+          `**Recommendation:** Check the patient's medication list. If on metformin or other oral agents, likely Type 2. If on insulin from diagnosis, consider Type 1.\n\n` +
+          `Would you like me to explain the clinical differences?`,
+        relatedEntities: diabetesEntities.map(e => e.id)
+      };
+    }
+  }
+
+  if (messageLower.includes('confirm') || messageLower.includes('approve')) {
+    const unconfirmed = entities.filter(e => !e.userSelection?.confirmed);
+    if (unconfirmed.length === 0) {
+      return {
+        message: 'All entities have been confirmed. You can export the annotations or continue editing.'
+      };
+    }
+    return {
+      message: `**Pending Confirmations**\n\n${unconfirmed.length} entities still need your confirmation:\n\n` +
+        unconfirmed.slice(0, 5).map(e => `- "${e.mention}" → ${e.linking.topTerm}`).join('\n') +
+        (unconfirmed.length > 5 ? `\n- ...and ${unconfirmed.length - 5} more` : '') +
+        '\n\nUse the arrow keys to navigate and Enter to confirm each entity.',
+      relatedEntities: unconfirmed.slice(0, 5).map(e => e.id)
+    };
+  }
+
+  if (messageLower.includes('chest pain')) {
+    const cpEntities = entities.filter(e => e.mention.toLowerCase().includes('chest pain'));
+    return {
+      message: `**About Chest Pain Coding**\n\nChest pain can be coded specifically based on characteristics:\n\n` +
+        `- **Chest pain (29857009)** - general, unspecified\n` +
+        `- **Acute chest pain (274668005)** - sudden onset\n` +
+        `- **Atypical chest pain** - not cardiac in nature\n` +
+        `- **Pleuritic chest pain** - worsens with breathing\n\n` +
+        `The note mentions "${cpEntities[0]?.mention || 'chest pain'}" which has been mapped to the general concept. If more specific characteristics are documented, consider a more specific code.`,
+      relatedEntities: cpEntities.map(e => e.id)
+    };
+  }
+
+  if (messageLower.includes('help') || messageLower.includes('how do i') || messageLower.includes('what can')) {
+    return {
+      message: `**How I Can Help**\n\nI can answer questions about this clinical note and its SNOMED-CT coding:\n\n` +
+        `- **"Give me a summary"** - Overview of detected entities\n` +
+        `- **"What's ambiguous?"** - List entities needing review\n` +
+        `- **"Tell me about [term]"** - Explain a specific term's coding\n` +
+        `- **"What needs confirmation?"** - Show pending entities\n` +
+        `- **"Why was [term] flagged?"** - Explain why something is ambiguous\n\n` +
+        `I have access to the full note text and all detected entities, so feel free to ask specific questions!`
+    };
+  }
+
+  if (messageLower.includes('abbreviation') || messageLower.includes('abbrev')) {
+    const abbrevEntities = entities.filter(e =>
+      e.suggestions.some(s => s.type === 'abbreviation')
+    );
+    if (abbrevEntities.length === 0) {
+      return {
+        message: 'No abbreviation-related issues were flagged in this note. All terms are either spelled out or are unambiguous standard abbreviations.'
+      };
+    }
+    return {
+      message: `**Abbreviations Found**\n\nThe following abbreviations were detected:\n\n` +
+        abbrevEntities.map(e => `- **${e.mention}** → likely means "${e.linking.topTerm}"`).join('\n') +
+        '\n\nWhile these are standard medical abbreviations, consider spelling them out for clarity in formal documentation.',
+      relatedEntities: abbrevEntities.map(e => e.id)
+    };
+  }
+
+  // Default response
+  return {
+    message: `I can help you understand the SNOMED-CT coding for this clinical note. Here's what I can tell you:\n\n` +
+      `- This note contains **${entities.length} detected entities**\n` +
+      `- **${ambiguous.length}** need review due to ambiguity\n` +
+      `- **${confirmed.length}** have been confirmed\n\n` +
+      `Try asking me:\n- "Give me a summary"\n- "What's ambiguous?"\n- "Tell me about [specific term]"`
+  };
+}
+
+export async function sendChatMessage(request: ChatRequest): Promise<ChatResponse> {
+  if (USE_MOCK) {
+    // Simulate LLM response time
+    await new Promise(resolve => setTimeout(resolve, 500 + Math.random() * 500));
+    return generateMockChatResponse(request);
+  }
+
+  const response = await fetch(`${API_BASE}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request)
+  });
+
+  if (!response.ok) {
+    throw new Error(`API error: ${response.statusText}`);
+  }
+
+  return response.json();
+}
