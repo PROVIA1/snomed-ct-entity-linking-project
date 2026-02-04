@@ -1,14 +1,15 @@
 import { useState, useRef, useEffect } from 'react';
-import type { ChatMessage, Entity } from '../types';
+import type { ChatMessage, Entity, ChatAction } from '../types';
 import { sendChatMessage } from '../services/api';
 
 interface ChatPanelProps {
   noteText: string;
   entities: Entity[];
   onEntityClick?: (entityId: string) => void;
+  onAction?: (action: ChatAction) => void;
 }
 
-export function ChatPanel({ noteText, entities, onEntityClick }: ChatPanelProps) {
+export function ChatPanel({ noteText, entities, onEntityClick, onAction }: ChatPanelProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
