@@ -61,9 +61,19 @@ interface PopoverProps {
   onViewHierarchy: (conceptId: string) => void;
 }
 
+const DEFAULT_POPOVER_WIDTH = 384;
+const MIN_POPOVER_WIDTH = 300;
+const MAX_POPOVER_WIDTH = 700;
+const DEFAULT_POPOVER_HEIGHT = 360;
+const MIN_POPOVER_HEIGHT = 200;
+const MAX_POPOVER_HEIGHT = 600;
+
 function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onViewHierarchy }: PopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [size, setSize] = useState({ width: DEFAULT_POPOVER_WIDTH, height: DEFAULT_POPOVER_HEIGHT });
+  const [isResizing, setIsResizing] = useState<'width' | 'height' | 'both' | null>(null);
+  const resizeStart = useRef({ x: 0, y: 0, width: 0, height: 0 });
 
   // Total options = candidates + 1 for "Not linked"
   const totalOptions = entity.candidates.length + 1;
@@ -71,6 +81,48 @@ function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onV
 
   const selectedConceptId = annotations[entityKey] || entity.candidates[0]?.conceptId;
   const isNotLinked = annotations[entityKey] === NOT_LINKED;
+
+  // Handle resize
+  useEffect(() => {
+    if (!isResizing) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const deltaX = e.clientX - resizeStart.current.x;
+      const deltaY = e.clientY - resizeStart.current.y;
+
+      if (isResizing === 'width' || isResizing === 'both') {
+        const newWidth = Math.max(MIN_POPOVER_WIDTH, Math.min(MAX_POPOVER_WIDTH, resizeStart.current.width + deltaX));
+        setSize(s => ({ ...s, width: newWidth }));
+      }
+      if (isResizing === 'height' || isResizing === 'both') {
+        const newHeight = Math.max(MIN_POPOVER_HEIGHT, Math.min(MAX_POPOVER_HEIGHT, resizeStart.current.height + deltaY));
+        setSize(s => ({ ...s, height: newHeight }));
+      }
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(null);
+    };
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    document.body.style.cursor = isResizing === 'both' ? 'nwse-resize' : isResizing === 'width' ? 'ew-resize' : 'ns-resize';
+    document.body.style.userSelect = 'none';
+
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizing]);
+
+  const startResize = (type: 'width' | 'height' | 'both') => (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    resizeStart.current = { x: e.clientX, y: e.clientY, width: size.width, height: size.height };
+    setIsResizing(type);
+  };
 
   // Find initial selected index
   useEffect(() => {
@@ -132,11 +184,11 @@ function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onV
   return (
     <div
       ref={popoverRef}
-      className="absolute z-50 top-full left-0 mt-2 w-96 bg-white rounded-xl shadow-xl border border-slate-200 overflow-hidden animate-in"
-      style={{ maxHeight: '360px' }}
+      className="absolute z-50 top-full left-0 mt-2 bg-white rounded-xl shadow-xl border border-slate-200 overflow-hidden animate-in flex flex-col"
+      style={{ width: size.width, height: size.height }}
     >
       {/* Header */}
-      <div className="px-3 py-2 bg-slate-50 border-b border-slate-100">
+      <div className="px-3 py-2 bg-slate-50 border-b border-slate-100 flex-shrink-0">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium text-slate-500 uppercase tracking-wide">
             {entity.entityType}
@@ -148,7 +200,7 @@ function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onV
       </div>
 
       {/* Candidates */}
-      <div className="overflow-y-auto" style={{ maxHeight: '280px' }}>
+      <div className="overflow-y-auto flex-1">
         {entity.candidates.map((candidate, idx) => {
           const isSelected = candidate.conceptId === selectedConceptId && !isNotLinked;
           const isHighlighted = idx === selectedIndex;
@@ -246,13 +298,30 @@ function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onV
       </div>
 
       {/* Footer hint */}
-      <div className="px-3 py-2 bg-slate-50 border-t border-slate-100 text-xs text-slate-400 flex gap-3 flex-wrap">
+      <div className="px-3 py-2 bg-slate-50 border-t border-slate-100 text-xs text-slate-400 flex gap-3 flex-wrap flex-shrink-0">
         <span><kbd className="px-1 bg-white rounded border">↑↓</kbd> navigate</span>
         <span><kbd className="px-1 bg-white rounded border">↵</kbd> select</span>
         <span><kbd className="px-1 bg-white rounded border">g</kbd> graph</span>
         <span><kbd className="px-1 bg-white rounded border">n</kbd> not linked</span>
         <span><kbd className="px-1 bg-white rounded border">esc</kbd> close</span>
       </div>
+
+      {/* Resize handles */}
+      {/* Right edge */}
+      <div
+        className="absolute right-0 top-0 bottom-3 w-2 cursor-ew-resize hover:bg-blue-500/20"
+        onMouseDown={startResize('width')}
+      />
+      {/* Bottom edge */}
+      <div
+        className="absolute bottom-0 left-0 right-3 h-2 cursor-ns-resize hover:bg-blue-500/20"
+        onMouseDown={startResize('height')}
+      />
+      {/* Corner */}
+      <div
+        className="absolute bottom-0 right-0 w-3 h-3 cursor-nwse-resize hover:bg-blue-500/30"
+        onMouseDown={startResize('both')}
+      />
     </div>
   );
 }
