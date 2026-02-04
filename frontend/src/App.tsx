@@ -1,10 +1,10 @@
 import { useState, useCallback, useEffect } from 'react';
-import { LinkedEntity, EntityLinkingResponse, NOT_LINKED } from './types';
+import { LinkedEntity, EntityLinkingResponse } from './types';
 import { linkEntities, checkApiHealth, SHORT_EXAMPLES, FULL_NOTE_EXAMPLES } from './services/api';
 import { EntityText } from './components/EntityText';
 import { SettingsBar } from './components/SettingsBar';
 import { ProgressBar } from './components/ProgressBar';
-import { ConceptGraph } from './components/ConceptGraph';
+import { MentionPanel } from './components/MentionPanel';
 import { SuggestionsPanel } from './components/SuggestionsPanel';
 import { ChatPanel } from './components/ChatPanel';
 import { AISettingsModal } from './components/AISettingsModal';
@@ -43,8 +43,6 @@ function AppContent() {
   const [threshold, setThreshold] = useState(0.5);
   const [activeEntityKey, setActiveEntityKey] = useState<string | null>(null);
   const [showInput, setShowInput] = useState(true);
-  const [graphConceptId, setGraphConceptId] = useState<string | null>(null);
-  const [graphPanelWidth, setGraphPanelWidth] = useState(0);
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking');
 
   const getEntityKey = (entity: LinkedEntity) =>
@@ -99,7 +97,6 @@ function AppContent() {
     setActiveEntityKey(null);
     setAnnotations({});
     setShowInput(false);
-    setGraphConceptId(null);
 
     try {
       const response = await linkEntities(inputText, topK, threshold);
@@ -155,37 +152,26 @@ function AppContent() {
     downloadJson(exportData);
   }, [result, annotations]);
 
-  const handleViewHierarchy = useCallback((conceptId: string) => {
-    setGraphConceptId(conceptId);
-  }, []);
+  // Get active entity and navigation helpers
+  const activeEntity = activeEntityKey
+    ? result?.entities.find(e => getEntityKey(e) === activeEntityKey) || null
+    : null;
 
-  // Keyboard navigation
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!result || !activeEntityKey) return;
+  const activeEntityIndex = activeEntityKey
+    ? sortedEntities.findIndex(e => getEntityKey(e) === activeEntityKey)
+    : -1;
 
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const entities = result.entities;
-        const currentIdx = entities.findIndex(ent => getEntityKey(ent) === activeEntityKey);
-        const nextIdx = e.shiftKey
-          ? (currentIdx - 1 + entities.length) % entities.length
-          : (currentIdx + 1) % entities.length;
-        setActiveEntityKey(getEntityKey(entities[nextIdx]));
-      }
+  const handleNextEntity = useCallback(() => {
+    if (activeEntityIndex < sortedEntities.length - 1) {
+      setActiveEntityKey(getEntityKey(sortedEntities[activeEntityIndex + 1]));
+    }
+  }, [activeEntityIndex, sortedEntities]);
 
-      if (e.key === 'Escape') {
-        if (graphConceptId) {
-          setGraphConceptId(null);
-        } else {
-          setActiveEntityKey(null);
-        }
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [result, activeEntityKey, graphConceptId]);
+  const handlePreviousEntity = useCallback(() => {
+    if (activeEntityIndex > 0) {
+      setActiveEntityKey(getEntityKey(sortedEntities[activeEntityIndex - 1]));
+    }
+  }, [activeEntityIndex, sortedEntities]);
 
   const reviewedCount = Object.keys(annotations).length;
   const totalCount = result?.entities.length ?? 0;
@@ -270,7 +256,7 @@ function AppContent() {
 
       <main
         className="max-w-5xl mx-auto px-6 py-8 transition-all"
-        style={{ marginRight: graphPanelWidth > 0 ? graphPanelWidth : undefined }}
+        style={{ marginRight: activeEntityKey ? 520 : undefined }}
       >
         {/* Settings Bar */}
         <SettingsBar
@@ -285,7 +271,6 @@ function AppContent() {
             setResult(null);
             setError(null);
             setShowInput(true);
-            setGraphConceptId(null);
           }}
         />
 
@@ -366,7 +351,7 @@ function AppContent() {
             {/* Edit text button */}
             <div className="flex justify-between items-center mb-4">
               <p className="text-sm text-slate-500">
-                Click entities to review. <kbd className="px-1.5 py-0.5 bg-slate-100 rounded text-xs">Tab</kbd> to navigate, <kbd className="px-1.5 py-0.5 bg-slate-100 rounded text-xs">↑↓</kbd> to select, <kbd className="px-1.5 py-0.5 bg-slate-100 rounded text-xs">g</kbd> for graph.
+                Click highlighted entities to review and confirm their SNOMED CT mappings.
               </p>
               <button
                 onClick={() => setShowInput(true)}
@@ -376,72 +361,14 @@ function AppContent() {
               </button>
             </div>
 
-            {/* Annotated Text with Inline Popovers */}
+            {/* Annotated Text */}
             <EntityText
               text={result.text}
               entities={result.entities}
               annotations={annotations}
               activeEntityKey={activeEntityKey}
               onEntityClick={setActiveEntityKey}
-              onConceptSelect={handleConceptSelect}
-              onViewHierarchy={handleViewHierarchy}
-              noteText={result.text}
             />
-
-            {/* Entity Review Queue (low confidence first) */}
-            <div className="mt-8">
-              <h2 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
-                Review Queue
-                <span className="text-slate-400 font-normal">
-                  (sorted by confidence, lowest first)
-                </span>
-              </h2>
-              <div className="flex flex-wrap gap-2">
-                {sortedEntities.map(entity => {
-                  const key = getEntityKey(entity);
-                  const annotation = annotations[key];
-                  const isReviewed = !!annotation;
-                  const isNotLinked = annotation === NOT_LINKED;
-                  const isActive = activeEntityKey === key;
-                  const score = entity.candidates[0]?.score ?? 0;
-
-                  return (
-                    <button
-                      key={key}
-                      onClick={() => setActiveEntityKey(key)}
-                      className={`group flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm transition-all ${
-                        isActive
-                          ? 'bg-blue-600 text-white shadow-md'
-                          : isNotLinked
-                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                          : isReviewed
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:border-slate-300'
-                      }`}
-                    >
-                      <span className={`font-medium ${isNotLinked && !isActive ? 'line-through' : ''}`}>
-                        {entity.mention}
-                      </span>
-                      {!isNotLinked && (
-                        <span className={`text-xs ${
-                          isActive ? 'text-blue-200' :
-                          score >= 0.85 ? 'text-emerald-500' :
-                          score >= 0.70 ? 'text-amber-500' : 'text-rose-500'
-                        }`}>
-                          {(score * 100).toFixed(0)}%
-                        </span>
-                      )}
-                      {isNotLinked && !isActive && (
-                        <span className="text-rose-500">✗</span>
-                      )}
-                      {isReviewed && !isNotLinked && !isActive && (
-                        <span className="text-emerald-500">✓</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
 
             {/* Stats */}
             <div className="mt-6 flex gap-6 text-sm text-slate-500">
@@ -477,18 +404,26 @@ function AppContent() {
         )}
       </main>
 
-      {/* Concept Graph Panel */}
-      <ConceptGraph
-        conceptId={graphConceptId}
-        onClose={() => setGraphConceptId(null)}
-        onNavigate={setGraphConceptId}
-        onWidthChange={setGraphPanelWidth}
+      {/* Mention Review Panel */}
+      <MentionPanel
+        entity={activeEntity}
+        entityKey={activeEntityKey}
+        noteText={result?.text || ''}
+        annotation={activeEntityKey ? annotations[activeEntityKey] : undefined}
+        onSelect={(conceptId) => activeEntityKey && handleConceptSelect(activeEntityKey, conceptId)}
+        onClose={() => setActiveEntityKey(null)}
+        onNext={handleNextEntity}
+        onPrevious={handlePreviousEntity}
+        hasNext={activeEntityIndex < sortedEntities.length - 1}
+        hasPrevious={activeEntityIndex > 0}
+        currentIndex={activeEntityIndex}
+        totalCount={sortedEntities.length}
       />
 
       {/* Footer */}
       <footer
         className="fixed bottom-0 left-0 bg-white border-t border-slate-200 py-2 text-center text-xs text-slate-400 transition-all"
-        style={{ right: graphPanelWidth > 0 ? graphPanelWidth : 0 }}
+        style={{ right: activeEntityKey ? 520 : 0 }}
       >
         GLiNER + KRISSBERT Pipeline · API at localhost:8000
       </footer>
