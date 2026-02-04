@@ -1,7 +1,25 @@
 #!/usr/bin/env python3
+"""
+Extract SNOMED terms from RF2 release files.
+
+This script reads the SNOMED CT RF2 Description file and extracts
+terms filtered by semantic type (procedures, findings, body structures, etc.)
+
+Usage:
+    python extract_snomed_terms.py
+"""
 from pathlib import Path
+import sys
+
 import pandas as pd
 import re
+
+# Add parent directory to path for config import
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from config import load_config, get_terms_parquet_path
+
+# Load config (validates all required data)
+config = load_config()
 
 CONCEPT_TYPE_SUBSET = {
     "procedure",
@@ -13,16 +31,9 @@ CONCEPT_TYPE_SUBSET = {
     "cell structure",
 }
 
-
-
-RF2_ROOT = Path(
-    "research/data/snomedgraph/"
-    "SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z"
-)
-
-OUT_PATH = Path(
-    "research/data/snomedgraph/terms.parquet"
-)
+# Paths from config
+RF2_ROOT = Path(config["data"]["snomed_rf2_dir"])
+OUT_PATH = get_terms_parquet_path(config)
 
 LANG = "en"
 ACTIVE_ONLY = True
