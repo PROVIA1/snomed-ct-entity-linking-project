@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
-import { MessageCircle, Send, ChevronDown, ChevronUp, Loader2, AlertCircle } from 'lucide-react';
+import { MessageCircle, Send, ChevronDown, ChevronUp, Loader2, AlertCircle, Settings } from 'lucide-react';
 import { ChatMessage, LinkedEntity } from '../types';
-import { sendChatMessage } from '../services/api';
+import { sendChatMessage } from '../services/azureOpenAI';
+import { useAI } from '../contexts/AIContext';
 
 interface ChatPanelProps {
   noteText: string;
@@ -15,11 +16,13 @@ export function ChatPanel({
   noteText,
   entities,
   annotations,
-  onEntityClick,
+  onEntityClick: _onEntityClick,
   getEntityKey: _getEntityKey,
 }: ChatPanelProps) {
-  // Note: getEntityKey is available for future use to map chat responses to entities
+  // Reserved for future use
   void _getEntityKey;
+  void _onEntityClick;
+  const { settings, openModal } = useAI();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -56,28 +59,34 @@ export function ChatPanel({
         entities,
         annotations,
         conversationHistory: messages,
+        settings,
       });
 
-      const assistantMessage: ChatMessage = {
-        id: `msg-${Date.now()}`,
-        role: 'assistant',
-        content: response.message,
-        timestamp: new Date(),
-      };
-
-      setMessages(prev => [...prev, assistantMessage]);
-
-      // Navigate to related entity if specified
-      if (response.relatedEntityKey && onEntityClick) {
-        onEntityClick(response.relatedEntityKey);
+      if (response.error) {
+        setError(response.error);
+        const errorMessage: ChatMessage = {
+          id: `msg-${Date.now()}`,
+          role: 'assistant',
+          content: `Sorry, I encountered an error: ${response.error}`,
+          timestamp: new Date(),
+        };
+        setMessages(prev => [...prev, errorMessage]);
+      } else {
+        const assistantMessage: ChatMessage = {
+          id: `msg-${Date.now()}`,
+          role: 'assistant',
+          content: response.message,
+          timestamp: new Date(),
+        };
+        setMessages(prev => [...prev, assistantMessage]);
+        setError(null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to get response');
-      // Add error message to chat
       const errorMessage: ChatMessage = {
         id: `msg-${Date.now()}`,
         role: 'assistant',
-        content: 'Sorry, I encountered an error. The chat API may not be available yet.',
+        content: 'Sorry, I encountered an error connecting to the AI service.',
         timestamp: new Date(),
       };
       setMessages(prev => [...prev, errorMessage]);
@@ -135,27 +144,42 @@ export function ChatPanel({
             {messages.length === 0 ? (
               <div className="text-center py-6">
                 <MessageCircle className="w-10 h-10 text-slate-200 mx-auto mb-3" />
-                <p className="text-sm text-slate-500 mb-4">Ask me about this clinical note</p>
-                <div className="flex flex-wrap gap-2 justify-center">
-                  <button
-                    onClick={() => handleQuickAction('Give me a summary of this note')}
-                    className="text-xs px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-full hover:bg-indigo-100 transition-colors"
-                  >
-                    Summary
-                  </button>
-                  <button
-                    onClick={() => handleQuickAction('Which entities are ambiguous?')}
-                    className="text-xs px-3 py-1.5 bg-amber-50 text-amber-700 rounded-full hover:bg-amber-100 transition-colors"
-                  >
-                    Ambiguous?
-                  </button>
-                  <button
-                    onClick={() => handleQuickAction('What entities still need review?')}
-                    className="text-xs px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-full hover:bg-emerald-100 transition-colors"
-                  >
-                    Pending
-                  </button>
-                </div>
+                {!settings.isConfigured ? (
+                  <>
+                    <p className="text-sm text-slate-500 mb-3">Configure AI to enable chat</p>
+                    <button
+                      onClick={openModal}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors"
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                      Configure AI
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm text-slate-500 mb-4">Ask me about this clinical note</p>
+                    <div className="flex flex-wrap gap-2 justify-center">
+                      <button
+                        onClick={() => handleQuickAction('Give me a summary of this note')}
+                        className="text-xs px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-full hover:bg-indigo-100 transition-colors"
+                      >
+                        Summary
+                      </button>
+                      <button
+                        onClick={() => handleQuickAction('Which entities are ambiguous?')}
+                        className="text-xs px-3 py-1.5 bg-amber-50 text-amber-700 rounded-full hover:bg-amber-100 transition-colors"
+                      >
+                        Ambiguous?
+                      </button>
+                      <button
+                        onClick={() => handleQuickAction('What entities still need review?')}
+                        className="text-xs px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-full hover:bg-emerald-100 transition-colors"
+                      >
+                        Pending
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             ) : (
               <>
@@ -210,13 +234,13 @@ export function ChatPanel({
                 type="text"
                 value={inputValue}
                 onChange={e => setInputValue(e.target.value)}
-                placeholder="Ask about this note..."
-                className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-                disabled={isLoading}
+                placeholder={settings.isConfigured ? "Ask about this note..." : "Configure AI to enable chat"}
+                className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent disabled:bg-slate-50"
+                disabled={isLoading || !settings.isConfigured}
               />
               <button
                 type="submit"
-                disabled={!inputValue.trim() || isLoading}
+                disabled={!inputValue.trim() || isLoading || !settings.isConfigured}
                 className="px-3 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 <Send className="w-4 h-4" />

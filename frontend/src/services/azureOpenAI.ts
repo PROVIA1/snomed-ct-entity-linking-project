@@ -1,5 +1,5 @@
 import { AISettings } from '../contexts/AIContext';
-import { LinkedEntity, LLMExplanation, ExplanationVerdict } from '../types';
+import { LinkedEntity, LLMExplanation, ExplanationVerdict, ChatMessage } from '../types';
 
 export interface AnalysisRequest {
   entity: LinkedEntity;
@@ -20,19 +20,26 @@ Given:
 
 Your job is to:
 1. Determine if the top-ranked candidate is the correct concept for this mention in context
-2. If not, recommend a better candidate from the list
+2. If not, recommend a better candidate from the list OR indicate special cases:
+   - If NONE of the candidates are appropriate, set recommendedConceptId to "__NONE_MATCH__"
+   - If this mention is NOT a medical/SNOMED concept (e.g., a name, location, or non-clinical term), set recommendedConceptId to "__NOT_LINKED__"
 3. Provide clear reasoning for your decision
 4. Note any ambiguity or uncertainty
 
 Respond in JSON format with these fields:
 {
   "verdict": "confident" | "likely" | "ambiguous" | "uncertain",
-  "recommendedConceptId": "string or null if top candidate is correct",
+  "recommendedConceptId": "conceptId | null (top candidate is correct) | __NOT_LINKED__ | __NONE_MATCH__",
   "reasoning": "2-3 sentence explanation",
   "keyFactors": ["factor1", "factor2"],
   "ambiguityNote": "optional note about ambiguity",
   "alternativeConsiderations": [{"conceptId": "id", "reason": "why this might be relevant"}]
 }
+
+Special values for recommendedConceptId:
+- null: The top-ranked candidate is correct
+- "__NOT_LINKED__": This mention is not a medical/SNOMED concept
+- "__NONE_MATCH__": None of the candidates are correct, but a different SNOMED concept may exist
 
 Verdicts:
 - "confident": High confidence the recommendation is correct
@@ -149,6 +156,107 @@ export async function analyzeEntity(request: AnalysisRequest): Promise<AnalysisR
       recommendedConceptId: null,
       reasoning: 'Failed to get AI analysis',
       keyFactors: [],
+      error: errorMessage,
+    };
+  }
+}
+
+// ============================================================================
+// CHAT FUNCTIONALITY
+// ============================================================================
+
+const CHAT_SYSTEM_PROMPT = `You are a clinical terminology assistant helping with SNOMED CT entity linking. You have access to a clinical note and the extracted medical entities with their candidate SNOMED CT concepts.
+
+Your role is to:
+1. Answer questions about the clinical note
+2. Help clarify ambiguous entity mappings
+3. Provide guidance on SNOMED CT concept selection
+4. Summarize the note or specific sections
+
+Be concise and helpful. When referring to specific entities or concepts, be specific about which ones you mean.`;
+
+export interface ChatRequest {
+  message: string;
+  noteText: string;
+  entities: LinkedEntity[];
+  annotations: Record<string, string>;
+  conversationHistory: ChatMessage[];
+  settings: AISettings;
+}
+
+export interface ChatResponse {
+  message: string;
+  error?: string;
+}
+
+function buildChatContext(noteText: string, entities: LinkedEntity[], annotations: Record<string, string>): string {
+  const entitiesSummary = entities.map(e => {
+    const key = `${e.start}_${e.end}_${e.mention}`;
+    const annotation = annotations[key];
+    const status = annotation ? (annotation === '__NOT_LINKED__' ? 'marked as not linked' : `selected: ${annotation}`) : 'pending review';
+    const topCandidates = e.candidates.slice(0, 3).map(c => `${c.term} (${c.conceptId}, ${(c.score * 100).toFixed(0)}%)`).join(', ');
+    return `- "${e.mention}" [${e.entityType}]: ${status}. Candidates: ${topCandidates}`;
+  }).join('\n');
+
+  return `**Clinical Note:**
+${noteText}
+
+**Extracted Entities (${entities.length} total):**
+${entitiesSummary}`;
+}
+
+export async function sendChatMessage(request: ChatRequest): Promise<ChatResponse> {
+  const { message, noteText, entities, annotations, conversationHistory, settings } = request;
+
+  if (!settings.isConfigured) {
+    return {
+      message: '',
+      error: 'Please configure Azure OpenAI settings first',
+    };
+  }
+
+  const url = `${settings.endpoint}/openai/deployments/${settings.deploymentName}/chat/completions?api-version=${settings.apiVersion}`;
+
+  // Build messages array
+  const messages = [
+    { role: 'system', content: CHAT_SYSTEM_PROMPT },
+    { role: 'user', content: `Here is the context for our conversation:\n\n${buildChatContext(noteText, entities, annotations)}` },
+    { role: 'assistant', content: 'I understand. I have the clinical note and the extracted entities with their SNOMED CT candidates. How can I help you?' },
+    ...conversationHistory.map(m => ({ role: m.role, content: m.content })),
+    { role: 'user', content: message },
+  ];
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-key': settings.apiKey,
+      },
+      body: JSON.stringify({
+        messages,
+        temperature: 0.7,
+        max_tokens: 800,
+      }),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`API error ${response.status}: ${errorText}`);
+    }
+
+    const data = await response.json();
+    const content = data.choices?.[0]?.message?.content;
+
+    if (!content) {
+      throw new Error('Empty response from API');
+    }
+
+    return { message: content };
+  } catch (err) {
+    const errorMessage = err instanceof Error ? err.message : 'Unknown error';
+    return {
+      message: '',
       error: errorMessage,
     };
   }

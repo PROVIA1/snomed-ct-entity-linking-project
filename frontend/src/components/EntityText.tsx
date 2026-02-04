@@ -1,4 +1,4 @@
-import { LinkedEntity, NOT_LINKED, getConfidenceLevel } from '../types';
+import { LinkedEntity, NOT_LINKED, getUrgencyLevel } from '../types';
 import { Check, Ban } from 'lucide-react';
 
 interface EntityTextProps {
@@ -13,10 +13,13 @@ function getEntityKey(entity: LinkedEntity) {
   return `${entity.start}_${entity.end}_${entity.mention}`;
 }
 
-// Confidence-based coloring (more urgent = more attention-grabbing)
-function getConfidenceStyles(score: number, isReviewed: boolean, isActive: boolean) {
-  const confidence = getConfidenceLevel(score);
-
+/**
+ * Get styles based on urgency level (combines confidence + score similarity).
+ * - High urgency (red): Low confidence AND/OR similar competing scores
+ * - Medium urgency (amber): Some uncertainty worth reviewing
+ * - Low urgency (green): High confidence with clear winner
+ */
+function getUrgencyStyles(entity: LinkedEntity, isReviewed: boolean, isActive: boolean): string {
   if (isActive) {
     return 'bg-blue-100 border-blue-500 text-blue-900 ring-2 ring-blue-300';
   }
@@ -25,14 +28,32 @@ function getConfidenceStyles(score: number, isReviewed: boolean, isActive: boole
     return 'bg-emerald-50 border-emerald-300 text-emerald-800';
   }
 
-  // Unreviewed - color by confidence (low = red/urgent, high = green/OK)
-  switch (confidence) {
-    case 'low':
-      return 'bg-rose-100 border-rose-400 text-rose-800 hover:bg-rose-150';
-    case 'medium':
-      return 'bg-amber-100 border-amber-400 text-amber-800 hover:bg-amber-150';
+  // Use the combined urgency level for unreviewed entities
+  const urgency = getUrgencyLevel(entity.candidates);
+
+  switch (urgency) {
     case 'high':
+      return 'bg-rose-100 border-rose-400 text-rose-800 hover:bg-rose-200';
+    case 'medium':
+      return 'bg-amber-100 border-amber-400 text-amber-800 hover:bg-amber-200';
+    case 'low':
       return 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100';
+  }
+}
+
+/**
+ * Get the color for the ambiguity score badge.
+ */
+function getScoreBadgeColor(entity: LinkedEntity): string {
+  const urgency = getUrgencyLevel(entity.candidates);
+
+  switch (urgency) {
+    case 'high':
+      return 'text-rose-600';
+    case 'medium':
+      return 'text-amber-600';
+    case 'low':
+      return 'text-emerald-600';
   }
 }
 
@@ -73,7 +94,6 @@ export function EntityText({
         const annotation = annotations[key];
         const isReviewed = !!annotation;
         const isNotLinked = annotation === NOT_LINKED;
-        const score = entity.candidates[0]?.score ?? 0;
 
         if (isNotLinked) {
           return (
@@ -88,7 +108,8 @@ export function EntityText({
           );
         }
 
-        const styles = getConfidenceStyles(score, isReviewed, isActive);
+        const styles = getUrgencyStyles(entity, isReviewed, isActive);
+        const topScore = entity.candidates[0]?.score ?? 0;
 
         return (
           <button
@@ -99,11 +120,8 @@ export function EntityText({
             {segment.content}
             {isReviewed && <Check className="w-3.5 h-3.5 text-emerald-600" />}
             {!isReviewed && (
-              <span className={`text-xs font-normal ${
-                score >= 0.95 ? 'text-emerald-600' :
-                score >= 0.88 ? 'text-amber-600' : 'text-rose-600'
-              }`}>
-                {(score * 100).toFixed(0)}%
+              <span className={`text-xs font-normal ${getScoreBadgeColor(entity)}`}>
+                {(topScore * 100).toFixed(0)}%
               </span>
             )}
           </button>

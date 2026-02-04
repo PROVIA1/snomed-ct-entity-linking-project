@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Sparkles, ChevronDown, ChevronUp, Loader2, AlertCircle, CheckCircle, HelpCircle, AlertTriangle, Settings } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { Sparkles, ChevronDown, ChevronUp, Loader2, AlertCircle, CheckCircle, HelpCircle, AlertTriangle, Settings, ThumbsUp } from 'lucide-react';
 import { LinkedEntity, ExplanationVerdict } from '../types';
 import { useAI } from '../contexts/AIContext';
 import { analyzeEntity, AnalysisResult } from '../services/azureOpenAI';
@@ -8,6 +8,7 @@ interface LLMExplanationProps {
   entity: LinkedEntity;
   noteText: string;
   entityKey: string;
+  onSelectConcept?: (conceptId: string) => void;
 }
 
 function VerdictBadge({ verdict }: { verdict: ExplanationVerdict }) {
@@ -52,12 +53,17 @@ function VerdictBadge({ verdict }: { verdict: ExplanationVerdict }) {
   );
 }
 
-export function LLMExplanationPanel({ entity, noteText, entityKey: _entityKey }: LLMExplanationProps) {
-  void _entityKey; // Reserved for future cache keying
+export function LLMExplanationPanel({ entity, noteText, entityKey, onSelectConcept }: LLMExplanationProps) {
   const { settings, openModal } = useAI();
   const [explanation, setExplanation] = useState<AnalysisResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isExpanded, setIsExpanded] = useState(true);
+
+  // Reset explanation when switching to a different mention
+  useEffect(() => {
+    setExplanation(null);
+    setIsLoading(false);
+  }, [entityKey]);
 
   const handleAnalyze = async () => {
     setIsLoading(true);
@@ -227,13 +233,74 @@ export function LLMExplanationPanel({ entity, noteText, entityKey: _entityKey }:
                 </div>
               )}
 
-              {/* Recommendation */}
-              {explanation.recommendedConceptId && (
-                <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
-                  <p className="text-sm text-emerald-800">
-                    <strong>Recommended:</strong> Select concept{' '}
-                    <span className="font-mono text-xs">{explanation.recommendedConceptId}</span>
+              {/* Recommendation: Not a medical concept */}
+              {explanation.recommendedConceptId === '__NOT_LINKED__' && (
+                <div className="bg-rose-50 border border-rose-200 rounded-lg p-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-sm text-rose-800">
+                      <strong>AI suggests:</strong> Not a medical/SNOMED concept
+                    </p>
+                    {onSelectConcept && (
+                      <button
+                        onClick={() => onSelectConcept('__NOT_LINKED__')}
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors flex-shrink-0"
+                      >
+                        <ThumbsUp className="w-3.5 h-3.5" />
+                        Accept
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Recommendation: None of the candidates match */}
+              {explanation.recommendedConceptId === '__NONE_MATCH__' && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                  <p className="text-sm text-amber-800">
+                    <strong>AI suggests:</strong> None of the candidates are correct. A different SNOMED concept may be more appropriate.
                   </p>
+                </div>
+              )}
+
+              {/* Recommendation: Specific concept */}
+              {explanation.recommendedConceptId &&
+               explanation.recommendedConceptId !== '__NOT_LINKED__' &&
+               explanation.recommendedConceptId !== '__NONE_MATCH__' && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-sm text-emerald-800">
+                      <strong>Recommended:</strong>{' '}
+                      <span className="font-mono text-xs">{explanation.recommendedConceptId}</span>
+                    </p>
+                    {onSelectConcept && (
+                      <button
+                        onClick={() => onSelectConcept(explanation.recommendedConceptId!)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex-shrink-0"
+                      >
+                        <ThumbsUp className="w-3.5 h-3.5" />
+                        Accept
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Accept top candidate if no specific recommendation */}
+              {!explanation.recommendedConceptId && explanation.verdict === 'confident' && entity.candidates[0] && onSelectConcept && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-sm text-emerald-800">
+                      <strong>AI confirms top candidate:</strong>{' '}
+                      <span className="font-mono text-xs">{entity.candidates[0].conceptId}</span>
+                    </p>
+                    <button
+                      onClick={() => onSelectConcept(entity.candidates[0].conceptId)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex-shrink-0"
+                    >
+                      <ThumbsUp className="w-3.5 h-3.5" />
+                      Accept
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

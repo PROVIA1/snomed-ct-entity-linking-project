@@ -26,9 +26,13 @@ interface MentionPanelProps {
 
 type TabType = 'candidates' | 'hierarchy';
 
+/**
+ * Color for an individual candidate's score.
+ * Uses simple thresholds since this is just showing one score.
+ */
 function getScoreTextColor(score: number): string {
-  if (score >= 0.95) return 'text-emerald-600';
-  if (score >= 0.88) return 'text-amber-600';
+  if (score >= 0.90) return 'text-emerald-600';
+  if (score >= 0.80) return 'text-amber-600';
   return 'text-rose-600';
 }
 
@@ -453,6 +457,7 @@ export function MentionPanel({
                 entity={entity}
                 noteText={noteText}
                 entityKey={entityKey}
+                onSelectConcept={onSelect}
               />
             </div>
           </div>
