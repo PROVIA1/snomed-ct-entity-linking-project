@@ -3,7 +3,7 @@
 
 data:
   # SNOMED CT RF2 Release (directory containing Snapshot/Terminology/)
-  snomed_rf2_dir: "research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251201T120000Z"
+  snomed_rf2_dir: "research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z"
 
   # PhysioNet Challenge Dataset (REQUIRED)
   physionet:
