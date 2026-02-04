@@ -54,9 +54,14 @@ export function ChatPanel({ noteText, entities, onEntityClick, onAction }: ChatP
 
       setMessages(prev => [...prev, assistantMessage]);
 
-      // If there are related entities, we could highlight them
+      // Execute action if present
+      if (response.action && onAction) {
+        onAction(response.action);
+      }
+
+      // Select related entity if present
       if (response.relatedEntities && response.relatedEntities.length > 0 && onEntityClick) {
-        // Could auto-select first related entity or show them
+        onEntityClick(response.relatedEntities[0]);
       }
     } catch (error) {
       const errorMessage: ChatMessage = {
