@@ -1,0 +1,33 @@
+# Entity Linking Pipeline Configuration
+# ALL paths are REQUIRED - pipeline errors if any file is missing
+
+data:
+  # SNOMED CT RF2 Release (directory containing Snapshot/Terminology/)
+  snomed_rf2_dir: "research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251201T120000Z"
+
+  # PhysioNet Challenge Dataset (REQUIRED)
+  physionet:
+    train_notes: "research/data/mimic-iv_notes_training_set.csv"
+    train_annotations: "research/data/train_annotations.csv"
+    test_notes: "research/data/mimic-iv_notes_test_set.csv"
+    test_annotations: "research/data/test_annotations.csv"
+
+  # Athena/OMOP Vocabulary (REQUIRED)
+  athena:
+    concept_file: "research/data/athena/CONCEPT.csv"
+    relationship_file: "research/data/athena/CONCEPT_RELATIONSHIP.csv"
+
+  # Derived data (auto-generated from RF2 if missing)
+  terms_parquet: "research/data/snomedgraph/terms.parquet"
+
+models:
+  # HuggingFace IDs (auto-downloaded)
+  gliner: "snomedproject/snomed-gliner"
+  krissbert: "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
+
+  # Optional: local model override (set to path if you have a trained model)
+  gliner_local: null
+
+infrastructure:
+  qdrant_url: "http://localhost:6333"
+  qdrant_collection: "snomed_krissbert_v2"
