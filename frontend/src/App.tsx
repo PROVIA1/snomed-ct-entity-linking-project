@@ -1,8 +1,9 @@
-import { useCallback, useState, useEffect } from 'react';
+import { useCallback, useState, useEffect, useMemo } from 'react';
 import { NoteEditor } from './components/NoteEditor';
 import { EntityDetailsPanel } from './components/EntityDetailsPanel';
-import { SuggestionsPanel } from './components/SuggestionsPanel';
+import { ChatPanel } from './components/ChatPanel';
 import { useAnalysis } from './hooks/useAnalysis';
+import { exportAnnotations, downloadJson } from './utils/export';
 import type { Entity } from './types';
 
 // Sample clinical notes for demo
@@ -65,6 +66,32 @@ function App() {
 
   const [showSamples, setShowSamples] = useState(true);
 
+  // Entities that need review (ambiguous or low/medium confidence)
+  const needsReviewEntities = useMemo(() => {
+    return entities.filter(e =>
+      e.ambiguity.isAmbiguous ||
+      e.ambiguity.confidence !== 'high' ||
+      e.suggestions.length > 0
+    );
+  }, [entities]);
+
+  // Reviewed entities (confirmed or skipped from needs-review list)
+  const reviewedCount = useMemo(() => {
+    return needsReviewEntities.filter(e => e.userSelection?.confirmed || e.userSelection).length;
+  }, [needsReviewEntities]);
+
+  // Auto-accepted entities (high confidence, not ambiguous)
+  const autoAcceptedCount = useMemo(() => {
+    return entities.filter(e =>
+      !e.ambiguity.isAmbiguous &&
+      e.ambiguity.confidence === 'high' &&
+      e.suggestions.length === 0
+    ).length;
+  }, [entities]);
+
+  // All done?
+  const allReviewed = needsReviewEntities.length > 0 && reviewedCount >= needsReviewEntities.length;
+
   const handleEntityClick = useCallback((entity: Entity) => {
     setSelectedEntityId(entity.id);
   }, [setSelectedEntityId]);
@@ -74,40 +101,68 @@ function App() {
     setShowSamples(false);
   };
 
-  // Navigate to previous entity
-  const goToPreviousEntity = useCallback(() => {
-    if (entities.length === 0) return;
+  // Navigate through needs-review entities only
+  const goToPreviousNeedsReview = useCallback(() => {
+    if (needsReviewEntities.length === 0) return;
 
     const currentIndex = selectedEntity
-      ? entities.findIndex(e => e.id === selectedEntity.id)
+      ? needsReviewEntities.findIndex(e => e.id === selectedEntity.id)
       : -1;
 
     const prevIndex = currentIndex <= 0
-      ? entities.length - 1
+      ? needsReviewEntities.length - 1
       : currentIndex - 1;
 
-    setSelectedEntityId(entities[prevIndex].id);
-  }, [entities, selectedEntity, setSelectedEntityId]);
+    setSelectedEntityId(needsReviewEntities[prevIndex].id);
+  }, [needsReviewEntities, selectedEntity, setSelectedEntityId]);
 
-  // Navigate to next entity
-  const goToNextEntity = useCallback(() => {
-    if (entities.length === 0) return;
+  const goToNextNeedsReview = useCallback(() => {
+    if (needsReviewEntities.length === 0) return;
 
     const currentIndex = selectedEntity
-      ? entities.findIndex(e => e.id === selectedEntity.id)
+      ? needsReviewEntities.findIndex(e => e.id === selectedEntity.id)
       : -1;
 
-    const nextIndex = currentIndex >= entities.length - 1
+    const nextIndex = currentIndex >= needsReviewEntities.length - 1
       ? 0
       : currentIndex + 1;
 
-    setSelectedEntityId(entities[nextIndex].id);
-  }, [entities, selectedEntity, setSelectedEntityId]);
+    setSelectedEntityId(needsReviewEntities[nextIndex].id);
+  }, [needsReviewEntities, selectedEntity, setSelectedEntityId]);
+
+  // After confirming, auto-advance to next needs-review entity
+  const handleConfirm = useCallback((entity: Entity) => {
+    confirmEntity(entity);
+    // Find next unreviewed entity
+    const unreviewed = needsReviewEntities.filter(e =>
+      e.id !== entity.id && !e.userSelection?.confirmed
+    );
+    if (unreviewed.length > 0) {
+      setSelectedEntityId(unreviewed[0].id);
+    }
+  }, [confirmEntity, needsReviewEntities, setSelectedEntityId]);
+
+  const handleSkip = useCallback((entity: Entity) => {
+    skipEntity(entity);
+    // Find next unreviewed entity
+    const unreviewed = needsReviewEntities.filter(e =>
+      e.id !== entity.id && !e.userSelection
+    );
+    if (unreviewed.length > 0) {
+      setSelectedEntityId(unreviewed[0].id);
+    }
+  }, [skipEntity, needsReviewEntities, setSelectedEntityId]);
+
+  // Export annotations
+  const handleExport = useCallback(() => {
+    const noteId = `note-${Date.now()}`;
+    const data = exportAnnotations(noteId, text, entities);
+    downloadJson(data, `annotations-${noteId}.json`);
+  }, [text, entities]);
 
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't capture if user is typing in textarea
       if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) {
         return;
       }
@@ -115,16 +170,16 @@ function App() {
       switch (e.key) {
         case 'ArrowLeft':
           e.preventDefault();
-          goToPreviousEntity();
+          goToPreviousNeedsReview();
           break;
         case 'ArrowRight':
           e.preventDefault();
-          goToNextEntity();
+          goToNextNeedsReview();
           break;
         case 'Enter':
           if (selectedEntity) {
             e.preventDefault();
-            confirmEntity(selectedEntity);
+            handleConfirm(selectedEntity);
           }
           break;
         case 'Escape':
@@ -136,12 +191,16 @@ function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [goToPreviousEntity, goToNextEntity, selectedEntity, confirmEntity, setSelectedEntityId]);
+  }, [goToPreviousNeedsReview, goToNextNeedsReview, selectedEntity, handleConfirm, setSelectedEntityId]);
 
-  // Calculate current position for display
-  const currentEntityIndex = selectedEntity
-    ? entities.findIndex(e => e.id === selectedEntity.id) + 1
+  // Current position in needs-review list
+  const currentReviewIndex = selectedEntity
+    ? needsReviewEntities.findIndex(e => e.id === selectedEntity.id) + 1
     : 0;
+
+  const isInReviewList = selectedEntity
+    ? needsReviewEntities.some(e => e.id === selectedEntity.id)
+    : false;
 
   return (
     <div className="min-h-screen bg-gray-100">
@@ -176,6 +235,17 @@ function App() {
               >
                 Clear
               </button>
+              {entities.length > 0 && (
+                <button
+                  onClick={handleExport}
+                  className="px-3 py-1.5 text-sm bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-1"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                  </svg>
+                  Export JSON
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -230,60 +300,141 @@ function App() {
             </div>
           </div>
 
-          {/* Right: Entity Details + Suggestions (stacked in right column) */}
+          {/* Right column */}
           <div className="lg:col-span-1 flex flex-col gap-4">
-            {/* Navigation controls */}
+            {/* AI Chat Panel - at top */}
+            <div className="flex-shrink-0">
+              <ChatPanel
+                noteText={text}
+                entities={entities}
+                onEntityClick={(entityId) => setSelectedEntityId(entityId)}
+              />
+            </div>
+
+            {/* Review Progress & Navigation */}
             {entities.length > 0 && (
-              <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-3">
-                <div className="flex items-center justify-between">
-                  <button
-                    onClick={goToPreviousEntity}
-                    className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
-                    title="Previous entity (Left Arrow)"
-                  >
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                    </svg>
-                    Prev
-                  </button>
-
-                  <span className="text-sm text-gray-600">
-                    {currentEntityIndex} / {entities.length}
-                  </span>
-
-                  <button
-                    onClick={goToNextEntity}
-                    className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
-                    title="Next entity (Right Arrow)"
-                  >
-                    Next
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                    </svg>
-                  </button>
+              <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+                {/* Status summary */}
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-medium text-gray-900">Review Status</h3>
+                  {allReviewed && (
+                    <span className="text-xs px-2 py-1 bg-green-100 text-green-800 rounded-full">
+                      All reviewed
+                    </span>
+                  )}
                 </div>
-                <p className="text-xs text-gray-400 text-center mt-2">
-                  Use arrow keys to navigate, Enter to confirm
-                </p>
+
+                <div className="grid grid-cols-2 gap-3 text-sm mb-4">
+                  <div className="bg-green-50 rounded-lg p-2">
+                    <div className="text-green-800 font-medium">{autoAcceptedCount}</div>
+                    <div className="text-green-600 text-xs">Auto-accepted</div>
+                  </div>
+                  <div className="bg-amber-50 rounded-lg p-2">
+                    <div className="text-amber-800 font-medium">
+                      {reviewedCount} / {needsReviewEntities.length}
+                    </div>
+                    <div className="text-amber-600 text-xs">Needs review</div>
+                  </div>
+                </div>
+
+                {/* Navigation for needs-review entities */}
+                {needsReviewEntities.length > 0 && (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <button
+                        onClick={goToPreviousNeedsReview}
+                        className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
+                        title="Previous (Left Arrow)"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                        </svg>
+                        Prev
+                      </button>
+
+                      <span className="text-sm text-gray-600">
+                        {isInReviewList ? currentReviewIndex : '-'} / {needsReviewEntities.length}
+                      </span>
+
+                      <button
+                        onClick={goToNextNeedsReview}
+                        className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
+                        title="Next (Right Arrow)"
+                      >
+                        Next
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                        </svg>
+                      </button>
+                    </div>
+                    <p className="text-xs text-gray-400 text-center mt-2">
+                      Arrow keys navigate, Enter confirms
+                    </p>
+                  </>
+                )}
+
+                {/* List of entities needing review */}
+                {needsReviewEntities.length > 0 && (
+                  <div className="mt-4 border-t border-gray-100 pt-3">
+                    <h4 className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-2">
+                      Needs Attention
+                    </h4>
+                    <div className="space-y-1 max-h-32 overflow-y-auto">
+                      {needsReviewEntities.map(entity => {
+                        const isSelected = selectedEntity?.id === entity.id;
+                        const isReviewed = entity.userSelection?.confirmed;
+                        const isSkipped = entity.userSelection && !entity.userSelection.confirmed;
+
+                        return (
+                          <button
+                            key={entity.id}
+                            onClick={() => handleEntityClick(entity)}
+                            className={`
+                              w-full text-left px-2 py-1.5 rounded text-sm flex items-center justify-between
+                              ${isSelected ? 'bg-blue-100 text-blue-900' : 'hover:bg-gray-50'}
+                              ${isReviewed ? 'opacity-50' : ''}
+                            `}
+                          >
+                            <span className="truncate">"{entity.mention}"</span>
+                            <span className="flex items-center gap-1">
+                              {isReviewed && (
+                                <svg className="w-4 h-4 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                                </svg>
+                              )}
+                              {isSkipped && (
+                                <span className="text-xs text-gray-400">skipped</span>
+                              )}
+                              {entity.ambiguity.isAmbiguous && !isReviewed && !isSkipped && (
+                                <span className="text-xs px-1 py-0.5 bg-amber-100 text-amber-700 rounded">!</span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {needsReviewEntities.length === 0 && entities.length > 0 && (
+                  <div className="text-center py-4 text-sm text-green-700">
+                    <svg className="w-8 h-8 mx-auto mb-2 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    All entities have high confidence mappings!
+                  </div>
+                )}
               </div>
             )}
 
             {/* Entity Details Panel */}
-            <div className="flex-shrink-0">
+            <div className="flex-1 min-h-0">
               <EntityDetailsPanel
                 entity={selectedEntity}
                 noteText={text}
                 onSelectCandidate={selectCandidate}
-                onConfirm={confirmEntity}
-                onSkip={skipEntity}
-              />
-            </div>
-
-            {/* Suggestions Panel - now in right column */}
-            <div className="flex-1 min-h-0">
-              <SuggestionsPanel
-                entities={entities}
-                onEntityClick={handleEntityClick}
+                onConfirm={handleConfirm}
+                onSkip={handleSkip}
               />
             </div>
           </div>
@@ -297,9 +448,8 @@ function App() {
             <span>SNOMED CT Entity Linking Tool - Prototype</span>
             <div className="flex items-center gap-4">
               <span className="hidden sm:inline">
-                <kbd className="px-1.5 py-0.5 text-xs bg-gray-100 border rounded">←</kbd>
-                <kbd className="px-1.5 py-0.5 text-xs bg-gray-100 border rounded ml-1">→</kbd>
-                <span className="ml-1">Navigate</span>
+                <kbd className="px-1.5 py-0.5 text-xs bg-gray-100 border rounded">Arrows</kbd>
+                <span className="ml-1">Navigate needs-review</span>
               </span>
               <span className="hidden sm:inline">
                 <kbd className="px-1.5 py-0.5 text-xs bg-gray-100 border rounded">Enter</kbd>
