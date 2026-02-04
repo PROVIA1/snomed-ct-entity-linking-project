@@ -12,10 +12,11 @@ A REST API service for extracting clinical entities from text and linking them t
 uv pip install -r requirements.txt
 
 # Ensure Qdrant is running
-docker start qdrant
+docker run -d -p 6333:6333 -p 6334:6334 qdrant/qdrant
 
-# If Qdrant index doesn't exist, run setup first
-python research/scripts/run_full_pipeline.py --setup
+# Ensure you can run the pipeline in isolation
+python run_full_pipeline.py --text "chest pain" --gliner-model snomedproject/snomed-gliner
+
 ```
 
 ## Running the Server
