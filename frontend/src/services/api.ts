@@ -1,4 +1,4 @@
-import { EntityLinkingResponse, LinkedEntity, SNOMEDCandidate } from '../types';
+import { EntityLinkingResponse, LinkedEntity, SNOMEDCandidate, ChatMessage, LLMExplanation } from '../types';
 
 // API configuration
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -158,6 +158,103 @@ export async function linkEntities(
     text: data.text,
     entities,
     processingTimeMs,
+  };
+}
+
+// Chat API
+export interface ChatRequest {
+  message: string;
+  noteText: string;
+  entities: LinkedEntity[];
+  annotations: Record<string, string>;
+  conversationHistory: ChatMessage[];
+}
+
+export interface ChatResponse {
+  message: string;
+  relatedEntityKey?: string;
+}
+
+export async function sendChatMessage(request: ChatRequest): Promise<ChatResponse> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify({
+      message: request.message,
+      note_text: request.noteText,
+      entities: request.entities.map(e => ({
+        mention: e.mention,
+        type: e.entityType,
+        start: e.start,
+        end: e.end,
+        top_concept: e.candidates[0]?.conceptId,
+        top_score: e.candidates[0]?.score,
+      })),
+      annotations: request.annotations,
+      conversation_history: request.conversationHistory.map(m => ({
+        role: m.role,
+        content: m.content,
+      })),
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error('Chat API not available');
+  }
+
+  const data = await response.json();
+  return {
+    message: data.message,
+    relatedEntityKey: data.related_entity_key,
+  };
+}
+
+// Explanation API
+export interface ExplanationRequest {
+  mention: string;
+  context: string;
+  entityType: string;
+  candidates: SNOMEDCandidate[];
+}
+
+export async function getExplanation(request: ExplanationRequest): Promise<LLMExplanation> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/explain`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify({
+      mention: request.mention,
+      context: request.context,
+      entity_type: request.entityType,
+      candidates: request.candidates.map(c => ({
+        concept_id: c.conceptId,
+        term: c.term,
+        score: c.score,
+        semantic_tag: c.semanticTag,
+      })),
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error('Explanation API not available');
+  }
+
+  const data = await response.json();
+  return {
+    verdict: data.verdict,
+    recommendedConceptId: data.recommended_concept_id,
+    reasoning: data.reasoning,
+    keyFactors: data.key_factors || [],
+    ambiguityNote: data.ambiguity_note,
+    alternativeConsiderations: data.alternative_considerations?.map((a: { concept_id: string; reason: string }) => ({
+      conceptId: a.concept_id,
+      reason: a.reason,
+    })),
   };
 }
 

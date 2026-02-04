@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { LinkedEntity, NOT_LINKED } from '../types';
 import { Check, ChevronDown, GitBranch, Ban } from 'lucide-react';
+import { LLMExplanationPanel } from './LLMExplanation';
 
 interface EntityTextProps {
   text: string;
@@ -10,6 +11,7 @@ interface EntityTextProps {
   onEntityClick: (key: string) => void;
   onConceptSelect: (entityKey: string, conceptId: string) => void;
   onViewHierarchy: (conceptId: string) => void;
+  noteText?: string; // Full note text for LLM explanation context
 }
 
 function getEntityKey(entity: LinkedEntity) {
@@ -59,6 +61,7 @@ interface PopoverProps {
   onSelect: (conceptId: string) => void;
   onClose: () => void;
   onViewHierarchy: (conceptId: string) => void;
+  noteText?: string;
 }
 
 const DEFAULT_POPOVER_WIDTH = 384;
@@ -68,7 +71,7 @@ const DEFAULT_POPOVER_HEIGHT = 360;
 const MIN_POPOVER_HEIGHT = 200;
 const MAX_POPOVER_HEIGHT = 600;
 
-function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onViewHierarchy }: PopoverProps) {
+function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onViewHierarchy, noteText }: PopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [size, setSize] = useState({ width: DEFAULT_POPOVER_WIDTH, height: DEFAULT_POPOVER_HEIGHT });
@@ -295,6 +298,17 @@ function ConceptPopover({ entity, entityKey, annotations, onSelect, onClose, onV
             </div>
           </button>
         </div>
+
+        {/* LLM Explanation Panel */}
+        {noteText && (
+          <div className="p-2 border-t border-slate-200">
+            <LLMExplanationPanel
+              entity={entity}
+              noteText={noteText}
+              entityKey={entityKey}
+            />
+          </div>
+        )}
       </div>
 
       {/* Footer hint */}
@@ -334,6 +348,7 @@ export function EntityText({
   onEntityClick,
   onConceptSelect,
   onViewHierarchy,
+  noteText,
 }: EntityTextProps) {
   // Build segments
   const segments: Array<{ type: 'text' | 'entity'; content: string; entity?: LinkedEntity }> = [];
@@ -395,6 +410,7 @@ export function EntityText({
                 onSelect={(conceptId) => onConceptSelect(key, conceptId)}
                 onClose={handleClose}
                 onViewHierarchy={onViewHierarchy}
+                noteText={noteText || text}
               />
             )}
           </span>

@@ -5,6 +5,9 @@ import { EntityText } from './components/EntityText';
 import { SettingsBar } from './components/SettingsBar';
 import { ProgressBar } from './components/ProgressBar';
 import { ConceptGraph } from './components/ConceptGraph';
+import { SuggestionsPanel } from './components/SuggestionsPanel';
+import { ChatPanel } from './components/ChatPanel';
+import { exportAnnotations, downloadJson } from './utils/export';
 import { Loader2, Search, Activity, Download, CheckCheck, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 
 type ApiStatus = 'checking' | 'ready' | 'starting' | 'offline';
@@ -122,36 +125,13 @@ function App() {
 
   const handleExport = useCallback(() => {
     if (!result) return;
-    const exportData = {
-      text: result.text,
-      entities: result.entities.map(entity => {
-        const key = getEntityKey(entity);
-        const annotation = annotations[key];
-        const isNotLinked = annotation === NOT_LINKED;
-        const selectedId = isNotLinked ? null : (annotation || entity.candidates[0]?.conceptId);
-        const selected = selectedId ? entity.candidates.find(c => c.conceptId === selectedId) : null;
-        return {
-          mention: entity.mention,
-          start: entity.start,
-          end: entity.end,
-          entityType: entity.entityType,
-          concept: selected ? {
-            conceptId: selected.conceptId,
-            term: selected.term,
-            fsn: selected.fsn,
-          } : null,
-          notLinked: isNotLinked,
-          reviewed: key in annotations,
-        };
-      }),
-    };
-    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'annotations.json';
-    a.click();
-    URL.revokeObjectURL(url);
+    const exportData = exportAnnotations(
+      result.text,
+      result.entities,
+      annotations,
+      getEntityKey
+    );
+    downloadJson(exportData);
   }, [result, annotations]);
 
   const handleViewHierarchy = useCallback((conceptId: string) => {
@@ -381,6 +361,7 @@ function App() {
               onEntityClick={setActiveEntityKey}
               onConceptSelect={handleConceptSelect}
               onViewHierarchy={handleViewHierarchy}
+              noteText={result.text}
             />
 
             {/* Entity Review Queue (low confidence first) */}
@@ -443,6 +424,23 @@ function App() {
               <span>⏱️ {result.processingTimeMs.toFixed(0)}ms</span>
               <span>📊 {result.entities.length} entities</span>
               <span>✏️ {reviewedCount} reviewed</span>
+            </div>
+
+            {/* Suggestions and Chat Panels */}
+            <div className="mt-8 grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <SuggestionsPanel
+                entities={result.entities}
+                annotations={annotations}
+                onEntityClick={setActiveEntityKey}
+                getEntityKey={getEntityKey}
+              />
+              <ChatPanel
+                noteText={result.text}
+                entities={result.entities}
+                annotations={annotations}
+                onEntityClick={setActiveEntityKey}
+                getEntityKey={getEntityKey}
+              />
             </div>
           </div>
         )}
