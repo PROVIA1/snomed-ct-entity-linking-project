@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .pipeline_service import PrerequisitesNotMetError, pipeline_service
+from .graph_service import graph_service
 from .routes import router
 
 
@@ -31,12 +32,30 @@ async def lifespan(app: FastAPI):
     try:
         pipeline_service.initialize(validate_data=False)
         print("=" * 60)
-        print("Pipeline ready! Server accepting requests.")
+        print("Pipeline ready!")
         print("=" * 60)
     except PrerequisitesNotMetError as e:
         print(f"\nERROR: {e}")
         print("\nServer will start but /api/v1/extract will return 503.")
         print("Fix the prerequisites and restart the server.")
+
+    # Load SNOMED graph for hierarchy lookups
+    print("=" * 60)
+    print("Loading SNOMED CT Graph for hierarchy lookups...")
+    print("=" * 60)
+
+    try:
+        graph_service.initialize()
+        print("=" * 60)
+        print("Graph loaded!")
+        print("=" * 60)
+    except Exception as e:
+        print(f"\nWARNING: Failed to load SNOMED graph: {e}")
+        print("Hierarchy endpoints will return 503.")
+
+    print("=" * 60)
+    print("Server accepting requests.")
+    print("=" * 60)
 
     yield
 

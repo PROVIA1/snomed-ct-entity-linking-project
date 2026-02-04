@@ -1,6 +1,76 @@
 import { useEffect, useState, useRef } from 'react';
-import { X, ChevronLeft, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
-import { getConceptHierarchy, getSemanticTagColor, ConceptHierarchy, ConceptNode } from '../services/snomedGraph';
+import { X, ChevronLeft, ZoomIn, ZoomOut, Maximize2, AlertCircle } from 'lucide-react';
+import { getConceptHierarchy as fetchHierarchy, HierarchyResponse, ConceptInfo } from '../services/api';
+
+// Internal node representation with semantic tag
+interface ConceptNode {
+  conceptId: string;
+  term: string;
+  fsn: string;
+  semanticTag: string;
+}
+
+// Internal hierarchy representation
+interface ConceptHierarchy {
+  concept: ConceptNode;
+  parents: ConceptNode[];
+  children: ConceptNode[];
+  attributes: Array<{
+    type: string;
+    target: ConceptNode;
+  }>;
+}
+
+// Extract semantic tag from FSN like "Chest pain (finding)" -> "finding"
+function extractSemanticTag(fsn: string): string {
+  const match = fsn.match(/\(([^)]+)\)\s*$/);
+  return match ? match[1] : 'unknown';
+}
+
+// Convert API ConceptInfo to internal ConceptNode
+function toConceptNode(info: ConceptInfo): ConceptNode {
+  return {
+    conceptId: info.concept_id,
+    term: info.term,
+    fsn: info.fsn,
+    semanticTag: extractSemanticTag(info.fsn),
+  };
+}
+
+// Convert API response to internal hierarchy format
+function toConceptHierarchy(response: HierarchyResponse): ConceptHierarchy {
+  return {
+    concept: toConceptNode(response.concept),
+    parents: response.parents.map(toConceptNode),
+    children: response.children.map(toConceptNode),
+    attributes: response.relationships.map(rel => ({
+      type: rel.type,
+      target: toConceptNode(rel.target),
+    })),
+  };
+}
+
+function getSemanticTagColor(semanticTag: string): { bg: string; border: string; text: string } {
+  const tag = semanticTag.toLowerCase();
+
+  if (tag.includes('finding') || tag.includes('disorder')) {
+    return { bg: '#dbeafe', border: '#3b82f6', text: '#1e40af' };
+  }
+  if (tag.includes('body') || tag.includes('structure')) {
+    return { bg: '#f3e8ff', border: '#a855f7', text: '#7c3aed' };
+  }
+  if (tag.includes('procedure')) {
+    return { bg: '#dcfce7', border: '#22c55e', text: '#166534' };
+  }
+  if (tag.includes('morphologic')) {
+    return { bg: '#fef3c7', border: '#f59e0b', text: '#b45309' };
+  }
+  if (tag.includes('qualifier') || tag.includes('physical')) {
+    return { bg: '#fce7f3', border: '#ec4899', text: '#be185d' };
+  }
+
+  return { bg: '#f1f5f9', border: '#94a3b8', text: '#475569' };
+}
 
 interface ConceptGraphProps {
   conceptId: string | null;
@@ -200,6 +270,7 @@ function LevelLabel({ x, y, label, color = '#94a3b8' }: { x: number; y: number; 
 export function ConceptGraph({ conceptId, onClose, onNavigate }: ConceptGraphProps) {
   const [hierarchy, setHierarchy] = useState<ConceptHierarchy | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -209,18 +280,44 @@ export function ConceptGraph({ conceptId, onClose, onNavigate }: ConceptGraphPro
   useEffect(() => {
     if (!conceptId) {
       setHierarchy(null);
+      setError(null);
       return;
     }
 
-    setLoading(true);
-    const timer = setTimeout(() => {
-      setHierarchy(getConceptHierarchy(conceptId));
-      setLoading(false);
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
-    }, 150);
+    let cancelled = false;
 
-    return () => clearTimeout(timer);
+    const loadHierarchy = async () => {
+      setLoading(true);
+      setError(null);
+
+      try {
+        const response = await fetchHierarchy(conceptId);
+        if (cancelled) return;
+
+        if (response) {
+          setHierarchy(toConceptHierarchy(response));
+        } else {
+          setError('Failed to load hierarchy. Make sure the API is running with the SNOMED graph loaded.');
+          setHierarchy(null);
+        }
+      } catch (e) {
+        if (cancelled) return;
+        setError(e instanceof Error ? e.message : 'Unknown error');
+        setHierarchy(null);
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+          setZoom(1);
+          setPan({ x: 0, y: 0 });
+        }
+      }
+    };
+
+    loadHierarchy();
+
+    return () => {
+      cancelled = true;
+    };
   }, [conceptId]);
 
   const handleNavigate = (newConceptId: string) => {
@@ -400,6 +497,17 @@ export function ConceptGraph({ conceptId, onClose, onNavigate }: ConceptGraphPro
         {loading ? (
           <div className="flex items-center justify-center h-full">
             <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
+          </div>
+        ) : error ? (
+          <div className="flex items-center justify-center h-full p-6">
+            <div className="text-center max-w-sm">
+              <AlertCircle className="w-10 h-10 text-rose-400 mx-auto mb-3" />
+              <p className="text-sm text-slate-600 mb-2">Failed to load hierarchy</p>
+              <p className="text-xs text-slate-500">{error}</p>
+              <p className="text-xs text-slate-400 mt-4">
+                Make sure the API is running and has loaded the SNOMED graph.
+              </p>
+            </div>
           </div>
         ) : hierarchy ? (
           <svg

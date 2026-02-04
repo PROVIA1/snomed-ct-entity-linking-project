@@ -59,3 +59,39 @@ class HealthResponse(BaseModel):
     qdrant_connected: bool
     models_loaded: bool
     version: str
+
+
+# Hierarchy models
+
+class ConceptInfo(BaseModel):
+    """Basic SNOMED concept information."""
+
+    concept_id: str
+    term: str
+    fsn: str
+
+
+class RelationshipTarget(BaseModel):
+    """Target of a SNOMED relationship."""
+
+    concept_id: str
+    term: str
+    fsn: str
+
+
+class ConceptRelationship(BaseModel):
+    """A non-is-a relationship between concepts."""
+
+    type: str
+    type_id: str
+    target: RelationshipTarget
+
+
+class HierarchyResponse(BaseModel):
+    """Response containing concept hierarchy."""
+
+    concept: ConceptInfo
+    parents: List[ConceptInfo]
+    children: List[ConceptInfo]
+    children_truncated: bool = False
+    relationships: List[ConceptRelationship]

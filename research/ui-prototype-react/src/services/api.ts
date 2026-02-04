@@ -66,6 +66,40 @@ export async function checkApiHealth(): Promise<HealthResponse | null> {
   }
 }
 
+// Hierarchy types
+export interface ConceptInfo {
+  concept_id: string;
+  term: string;
+  fsn: string;
+}
+
+export interface ConceptRelationship {
+  type: string;
+  type_id: string;
+  target: ConceptInfo;
+}
+
+export interface HierarchyResponse {
+  concept: ConceptInfo;
+  parents: ConceptInfo[];
+  children: ConceptInfo[];
+  children_truncated: boolean;
+  relationships: ConceptRelationship[];
+}
+
+export async function getConceptHierarchy(conceptId: string): Promise<HierarchyResponse | null> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/v1/concepts/${conceptId}/hierarchy`, {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' },
+    });
+    if (!response.ok) return null;
+    return response.json();
+  } catch {
+    return null;
+  }
+}
+
 export async function checkApiReady(): Promise<boolean> {
   try {
     const response = await fetch(`${API_BASE_URL}/health/ready`, {
