@@ -326,7 +326,21 @@ The full pipeline combines span detection (Stage 1) with SNOMED concept linking 
 - **Stage 1:** GLiNER extracts medical entity mentions from text
 - **Stage 2:** KRISSBERT + Qdrant links mentions to SNOMED CT concepts
 
-### Prerequisites
+### Quick Start (Model & Collection Already Available)
+
+If you already have the Qdrant collection indexed:
+
+```bash
+# Start Qdrant
+docker start qdrant
+
+# Run on text (model auto-downloads from HuggingFace)
+python research/scripts/run_full_pipeline.py \
+  --text "Patient has chest pain and fever" \
+  --gliner-model snomedproject/snomed-gliner
+```
+
+### Full Setup (Prerequisites)
 
 #### 1. Start Qdrant (Vector Database)
 
