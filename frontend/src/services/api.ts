@@ -518,8 +518,82 @@ export async function getExplanation(request: ExplanationRequest): Promise<LLMEx
 
 // Document-level AI Chat
 function generateMockChatResponse(request: ChatRequest): ChatResponse {
-  const { message, entities } = request;
+  const { message, entities, noteText } = request;
   const messageLower = message.toLowerCase();
+
+  // === ACTIONABLE COMMANDS ===
+
+  // Command: "change X to Y" or "replace X with Y"
+  const changeMatch = message.match(/(?:change|replace)\s+[""']?(.+?)[""']?\s+(?:to|with)\s+[""']?(.+?)[""']?$/i);
+  if (changeMatch) {
+    const [, findText, replaceText] = changeMatch;
+    const findLower = findText.toLowerCase().trim();
+    const replaceTrimmed = replaceText.trim();
+
+    // Check if the text exists in the note
+    if (noteText.toLowerCase().includes(findLower)) {
+      return {
+        message: `I'll replace "${findText}" with "${replaceTrimmed}" in the note. This will update the text and re-analyze the entities.`,
+        action: { type: 'replace_text', find: findText.trim(), replace: replaceTrimmed }
+      };
+    } else {
+      return {
+        message: `I couldn't find "${findText}" in the note. Please check the spelling or try a different phrase.`
+      };
+    }
+  }
+
+  // Command: "tag medications" or "find medications"
+  if (messageLower.includes('tag medication') || messageLower.includes('find medication') ||
+      messageLower.includes('detect medication') || messageLower.includes('add medication')) {
+    return {
+      message: `**Medication Detection**\n\nI'll scan for medication mentions. Common medications in this note:\n\n` +
+        `- **Metformin** - oral antidiabetic\n` +
+        `- **Lisinopril** - ACE inhibitor for hypertension\n\n` +
+        `Note: Medication tagging requires the "medication" entity type to be enabled. This will be added in the next analysis.`,
+      action: { type: 'add_entity_type', entityType: 'medication' }
+    };
+  }
+
+  // Command: "confirm all" or "accept all high confidence"
+  if ((messageLower.includes('confirm all') || messageLower.includes('accept all')) &&
+      (messageLower.includes('high') || messageLower.includes('confident') || !messageLower.includes('review'))) {
+    const highConfidence = entities.filter(e =>
+      e.ambiguity.confidence === 'high' && !e.ambiguity.isAmbiguous && !e.userSelection?.confirmed
+    );
+    if (highConfidence.length === 0) {
+      return {
+        message: 'All high-confidence entities are already confirmed or there are none to confirm.'
+      };
+    }
+    return {
+      message: `I'll confirm all **${highConfidence.length} high-confidence entities** automatically. You'll still need to review the ambiguous ones manually.`,
+      action: { type: 'confirm_all_high_confidence' }
+    };
+  }
+
+  // Command: "go to X" or "show X" or "select X"
+  const selectMatch = message.match(/(?:go to|show|select|find)\s+[""']?(.+?)[""']?$/i);
+  if (selectMatch && !messageLower.includes('medication')) {
+    const searchTerm = selectMatch[1].toLowerCase().trim();
+    const matchingEntity = entities.find(e =>
+      e.mention.toLowerCase().includes(searchTerm) ||
+      e.linking.topTerm.toLowerCase().includes(searchTerm)
+    );
+    if (matchingEntity) {
+      return {
+        message: `Selecting "${matchingEntity.mention}" - mapped to ${matchingEntity.linking.topTerm} (${(matchingEntity.linking.topScore * 100).toFixed(0)}% confidence).`,
+        action: { type: 'select_entity', entityId: matchingEntity.id },
+        relatedEntities: [matchingEntity.id]
+      };
+    } else {
+      return {
+        message: `I couldn't find an entity matching "${selectMatch[1]}". Try clicking directly on the highlighted text in the note.`
+      };
+    }
+  }
+
+  // === INFORMATIONAL RESPONSES ===
 
   // Count entities by type and status
   const findings = entities.filter(e => e.entityType === 'finding');
@@ -606,13 +680,17 @@ function generateMockChatResponse(request: ChatRequest): ChatResponse {
 
   if (messageLower.includes('help') || messageLower.includes('how do i') || messageLower.includes('what can')) {
     return {
-      message: `**How I Can Help**\n\nI can answer questions about this clinical note and its SNOMED-CT coding:\n\n` +
-        `- **"Give me a summary"** - Overview of detected entities\n` +
-        `- **"What's ambiguous?"** - List entities needing review\n` +
-        `- **"Tell me about [term]"** - Explain a specific term's coding\n` +
-        `- **"What needs confirmation?"** - Show pending entities\n` +
-        `- **"Why was [term] flagged?"** - Explain why something is ambiguous\n\n` +
-        `I have access to the full note text and all detected entities, so feel free to ask specific questions!`
+      message: `**How I Can Help**\n\n` +
+        `**Questions:**\n` +
+        `- "Give me a summary" - Overview of entities\n` +
+        `- "What's ambiguous?" - List entities needing review\n` +
+        `- "Tell me about [term]" - Explain coding\n\n` +
+        `**Commands:**\n` +
+        `- "Change [text] to [new text]" - Edit the note\n` +
+        `- "Tag medications" - Detect medication entities\n` +
+        `- "Confirm all high confidence" - Auto-confirm clear matches\n` +
+        `- "Go to [term]" - Select an entity\n\n` +
+        `Try: "change diabetes to Type 2 diabetes"`
     };
   }
 
