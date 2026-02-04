@@ -154,3 +154,5 @@ wrapt==2.0.1
 xxhash==3.6.0
 nervaluate
 gliner
+qdrant-client
+pyarrow>=23.0.0
