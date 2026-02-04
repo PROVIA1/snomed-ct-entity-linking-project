@@ -22,14 +22,22 @@ import tempfile
 import shutil
 import json
 
+# Add parent directory to path for config import
 STAGE1_DIR = Path(__file__).parent
+sys.path.insert(0, str(STAGE1_DIR.parent))
+from config import load_config, get_physionet_paths, get_model_config
+
+# Load configuration (validates all required data files)
+config = load_config()
+
 PROJECT_BASE = Path(__file__).parent.parent.parent.parent  # research/scripts/stage_1 -> project root
 
-DATA_DIR = PROJECT_BASE / "research" / "data"
-TRAIN_NOTES = DATA_DIR / "mimic-iv_notes_training_set.csv"
-TRAIN_ANN = DATA_DIR / "train_annotations.csv"
-TEST_NOTES = DATA_DIR / "mimic-iv_notes_test_set.csv"
-TEST_ANN = DATA_DIR / "test_annotations.csv"
+# Paths from config
+physionet = get_physionet_paths(config)
+TRAIN_NOTES = physionet["train_notes"]
+TRAIN_ANN = physionet["train_annotations"]
+TEST_NOTES = physionet["test_notes"]
+TEST_ANN = physionet["test_annotations"]
 
 OUTPUT_DIR = PROJECT_BASE / "research" / "results" / "stage1_output"
 MODEL_PREDICTIONS = OUTPUT_DIR / "model_test_predictions.csv"
@@ -86,12 +94,13 @@ def generate_aho_predictions(output_path: Path, eval_notes: Path, is_train: bool
     return False
 
 
-# Default local model path
-GLINER_MODEL_DIR = PROJECT_BASE / "research" / "models" / "gliner_model_output2" / "final_model"
-ENTITY_TYPES_PATH = GLINER_MODEL_DIR / "entity_types.json"
+# Model config from config.yaml
+models = get_model_config(config)
+GLINER_MODEL_DIR = Path(models["gliner_local"]) if models["gliner_local"] else None
+ENTITY_TYPES_PATH = GLINER_MODEL_DIR / "entity_types.json" if GLINER_MODEL_DIR else None
 
-# HuggingFace model ID (fallback if local not found)
-GLINER_HF_MODEL = "snomedproject/snomed-gliner"
+# HuggingFace model ID
+GLINER_HF_MODEL = models["gliner"]
 
 # Default entity types
 DEFAULT_ENTITY_TYPES = ["Body structure", "Clinical finding", "Procedure"]
@@ -101,7 +110,7 @@ def resolve_model(model_arg: str = None) -> str:
     """Resolve GLiNER model - supports local path or HuggingFace ID."""
     if model_arg:
         return model_arg
-    if GLINER_MODEL_DIR.exists():
+    if GLINER_MODEL_DIR is not None and GLINER_MODEL_DIR.exists():
         return str(GLINER_MODEL_DIR)
     return GLINER_HF_MODEL
 
@@ -109,10 +118,11 @@ def resolve_model(model_arg: str = None) -> str:
 def load_entity_types(model_id: str) -> list:
     """Load entity types from local path, HuggingFace, or use defaults."""
     # Try local path
-    local_path = Path(model_id)
-    if local_path.exists() and (local_path / "entity_types.json").exists():
-        with open(local_path / "entity_types.json") as f:
-            return json.load(f)
+    if model_id:
+        local_path = Path(model_id)
+        if local_path.exists() and (local_path / "entity_types.json").exists():
+            with open(local_path / "entity_types.json") as f:
+                return json.load(f)
     # Try HuggingFace
     try:
         from huggingface_hub import hf_hub_download

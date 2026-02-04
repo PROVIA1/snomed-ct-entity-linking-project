@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import List, Optional, Set, Dict
@@ -41,33 +42,38 @@ from qdrant_client.models import (
 from transformers import AutoModel, AutoTokenizer
 from tqdm import tqdm
 
+# Add parent directory to path for config import
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from config import load_config, get_rf2_paths, get_terms_parquet_path, get_physionet_paths, get_athena_paths, get_infrastructure_config
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Configuration
+# Load Configuration (validates all required data files)
 # ─────────────────────────────────────────────────────────────────────────────
 
-QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
+config = load_config()
+
+# Infrastructure
+infra = get_infrastructure_config(config)
+QDRANT_URL = infra["qdrant_url"]
 QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY")
-COLLECTION = os.environ.get("QDRANT_COLLECTION", "snomed_krissbert_v2")
+COLLECTION = infra["qdrant_collection"]
 
-# Data paths
-TERMS_PARQUET = Path("research/data/snomedgraph/terms.parquet")
-TRAIN_ANN_PATH = Path(os.environ.get("TRAIN_ANN_PATH", "research/data/train_annotations_cleaned.csv"))
-TRAIN_NOTES_PATH = Path(os.environ.get("TRAIN_NOTES_PATH", "research/data/mimic-iv_notes_training_set.csv"))
+# Data paths from config
+TERMS_PARQUET = get_terms_parquet_path(config)
 
-# SNOMED RF2 paths for ontology-derived pseudo-sentences
-SNOMED_RF2_DIR = Path(os.environ.get(
-    "SNOMED_RF2_DIR",
-    "research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z/Snapshot/Terminology"
-))
-SNOMED_REL_PATH = SNOMED_RF2_DIR / "sct2_Relationship_Snapshot_INT_20251101.txt"
-SNOMED_DESC_PATH = SNOMED_RF2_DIR / "sct2_Description_Snapshot-en_INT_20251101.txt"
-SNOMED_DEF_PATH = SNOMED_RF2_DIR / "sct2_TextDefinition_Snapshot-en_INT_20251101.txt"
+physionet = get_physionet_paths(config)
+TRAIN_ANN_PATH = physionet["train_annotations"]
+TRAIN_NOTES_PATH = physionet["train_notes"]
 
-# Athena/OMOP vocabulary
-ATHENA_DIR = Path(os.environ.get("ATHENA_DIR", "research/data/athena"))
-ATHENA_CONCEPT_PATH = ATHENA_DIR / "CONCEPT.csv"
-ATHENA_RELATIONSHIP_PATH = ATHENA_DIR / "CONCEPT_RELATIONSHIP.csv"
+athena = get_athena_paths(config)
+ATHENA_CONCEPT_PATH = athena["concept_file"]
+ATHENA_RELATIONSHIP_PATH = athena["relationship_file"]
+
+# SNOMED RF2 paths (uses glob patterns to handle different release dates)
+rf2_paths = get_rf2_paths(config)
+SNOMED_REL_PATH = rf2_paths["relationship"]
+SNOMED_DESC_PATH = rf2_paths["description"]
+SNOMED_DEF_PATH = rf2_paths["text_definition"]
 
 # Relationship type IDs and their display names
 RELATIONSHIP_TYPES = {
@@ -309,9 +315,7 @@ def load_train_mentions_with_context_v2(context_window: int = 10) -> pd.DataFram
 
     Returns DataFrame with columns: concept_id, term, index_text, semantic_tag, source, section
     """
-    if not TRAIN_ANN_PATH.exists() or not TRAIN_NOTES_PATH.exists():
-        print(f"Training files not found, skipping train mentions")
-        return pd.DataFrame(columns=["concept_id", "term", "index_text", "semantic_tag", "source", "section"])
+    # Files are validated by config.load_config() at startup
 
     ann = pd.read_csv(TRAIN_ANN_PATH, dtype={"note_id": str, "concept_id": str})
     notes = pd.read_csv(TRAIN_NOTES_PATH, dtype={"note_id": str, "text": str})
@@ -405,9 +409,7 @@ def load_train_mentions_with_context_v2(context_window: int = 10) -> pd.DataFram
 
 def load_athena_synonyms(snomed_concept_ids: Set[str]) -> pd.DataFrame:
     """Load OMOP/Athena synonyms that map to SNOMED concepts."""
-    if not ATHENA_CONCEPT_PATH.exists() or not ATHENA_RELATIONSHIP_PATH.exists():
-        print(f"Athena files not found, skipping OMOP synonyms")
-        return pd.DataFrame(columns=["concept_id", "term", "semantic_tag", "source", "section"])
+    # Files are validated by config.load_config() at startup
 
     print(f"Loading Athena CONCEPT.csv...")
     concepts = pd.read_csv(
@@ -483,9 +485,7 @@ def load_snomed_rf2_data():
     SYN_TYPE = "900000000000013009"
     INFERRED_TYPE = "900000000000011006"
 
-    if not SNOMED_REL_PATH.exists() or not SNOMED_DESC_PATH.exists():
-        print(f"SNOMED RF2 files not found")
-        return None, None, None
+    # Files are validated by config.load_config() at startup
 
     print(f"Loading SNOMED RF2 relationships...")
     rels = pd.read_csv(
@@ -530,9 +530,9 @@ def load_snomed_rf2_data():
         if term:
             desc_lookup[cid] = term
 
-    # Load TextDefinitions
+    # Load TextDefinitions (optional file)
     text_defs = {}
-    if SNOMED_DEF_PATH.exists():
+    if SNOMED_DEF_PATH is not None and SNOMED_DEF_PATH.exists():
         print(f"Loading SNOMED RF2 TextDefinitions...")
         defs = pd.read_csv(
             SNOMED_DEF_PATH,
@@ -672,9 +672,7 @@ def load_snomed_ontology_pseudosentences(
     max_sentences_per_concept: int = 10,
 ) -> pd.DataFrame:
     """Generate ontology-derived pseudo-sentences from SNOMED RF2 relationships."""
-    if not SNOMED_REL_PATH.exists() or not SNOMED_DESC_PATH.exists():
-        print(f"SNOMED RF2 files not found, skipping ontology pseudo-sentences")
-        return pd.DataFrame(columns=["concept_id", "term", "index_text", "semantic_tag", "source", "section"])
+    # Files are validated by config.load_config() at startup
 
     FSN_TYPE = "900000000000003001"
     SYN_TYPE = "900000000000013009"
@@ -703,9 +701,9 @@ def load_snomed_ontology_pseudosentences(
     descs = descs[descs["term"].str.strip() != ""].copy()
     descs = descs[descs["typeId"].isin([FSN_TYPE, SYN_TYPE])].copy()
 
-    # Load TextDefinitions
+    # Load TextDefinitions (optional file)
     text_defs = {}
-    if SNOMED_DEF_PATH.exists():
+    if SNOMED_DEF_PATH is not None and SNOMED_DEF_PATH.exists():
         print(f"Loading SNOMED RF2 TextDefinitions...")
         defs = pd.read_csv(
             SNOMED_DEF_PATH,
