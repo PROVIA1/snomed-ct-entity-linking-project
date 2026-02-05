@@ -122,6 +122,44 @@ def is_lab_value_pattern(s: str) -> bool:
     return False
 
 
+# Patterns for span refinement
+LAB_VALUE_SUFFIX_PATTERN = re.compile(r'^(.+?)\s*[-:]\s*\d+\.?\d*\s*[*#]?\s*$')
+TRAILING_PUNCT_PATTERN = re.compile(r'[:;,.\s]+$')
+
+
+def refine_span_boundaries(text: str, start: int, end: int) -> Tuple[int, int, bool]:
+    """
+    Refine span boundaries by trimming lab value suffixes and trailing punctuation.
+
+    Examples:
+        'HCO3-22' → 'HCO3' (trim lab suffix)
+        'Ext:' → 'Ext' (trim trailing punct)
+
+    Returns:
+        (new_start, new_end, was_refined)
+    """
+    if start < 0 or end > len(text) or start >= end:
+        return start, end, False
+
+    mention = text[start:end]
+    original_end = end
+
+    # 1. Trim trailing lab values: "HCO3-22" → "HCO3"
+    match = LAB_VALUE_SUFFIX_PATTERN.match(mention)
+    if match:
+        trimmed = match.group(1).strip()
+        end = start + len(trimmed)
+        mention = trimmed
+
+    # 2. Trim trailing punctuation: "Ext:" → "Ext"
+    trimmed = TRAILING_PUNCT_PATTERN.sub('', mention)
+    if len(trimmed) < len(mention):
+        end = start + len(trimmed)
+
+    was_refined = (end != original_end)
+    return start, end, was_refined
+
+
 def build_section_regex():
     """Build regex pattern for section header detection."""
     def header_to_pattern(h: str) -> str:
@@ -268,8 +306,17 @@ def main():
     # Cache for section info per note
     section_cache: Dict[str, Tuple[List, List]] = {}
 
-    def make_row(row: pd.Series, drop_reason: str = None) -> Dict:
+    def make_row(row: pd.Series, drop_reason: str = None,
+                 refined_start: int = None, refined_end: int = None,
+                 refined_mention: str = None) -> Dict:
         d = {c: row[c] for c in original_cols}
+        # Apply refined values if provided
+        if refined_start is not None:
+            d[start_col] = refined_start
+        if refined_end is not None:
+            d[end_col] = refined_end
+        if refined_mention is not None:
+            d[mention_col] = refined_mention
         if drop_reason:
             d["drop_reason"] = drop_reason
         return d
@@ -286,7 +333,13 @@ def main():
         if not isinstance(note_text, str):
             continue
 
-        mention = "" if pd.isna(row[mention_col]) else str(row[mention_col])
+        # Step 2: Refine span boundaries (trim lab suffixes, trailing punct)
+        start, end, was_refined = refine_span_boundaries(note_text, start, end)
+
+        # Update mention after refinement
+        mention = note_text[start:end] if was_refined else (
+            "" if pd.isna(row[mention_col]) else str(row[mention_col])
+        )
 
         # Get section info (cached)
         if nid not in section_cache:
@@ -298,42 +351,42 @@ def main():
 
         # Apply filters
         if is_header_label(mention):
-            dropped_rows.append(make_row(row, "HEADER_LABEL"))
+            dropped_rows.append(make_row(row, "HEADER_LABEL", start, end, mention))
             continue
 
         if header_overlap_fraction(hits, start, end) >= HEADER_OVERLAP_THRESHOLD:
-            dropped_rows.append(make_row(row, "HEADER_OVERLAP"))
+            dropped_rows.append(make_row(row, "HEADER_OVERLAP", start, end, mention))
             continue
 
         if section in EXCLUDE_SECTIONS_NORM:
-            dropped_rows.append(make_row(row, "EXCLUDED_SECTION"))
+            dropped_rows.append(make_row(row, "EXCLUDED_SECTION", start, end, mention))
             continue
 
         if is_punct_or_space(mention):
-            dropped_rows.append(make_row(row, "PUNCT_OR_SPACE"))
+            dropped_rows.append(make_row(row, "PUNCT_OR_SPACE", start, end, mention))
             continue
 
         if is_anon(mention):
-            dropped_rows.append(make_row(row, "ANON"))
+            dropped_rows.append(make_row(row, "ANON", start, end, mention))
             continue
 
         if is_stopword(mention):
-            dropped_rows.append(make_row(row, "STOPWORD"))
+            dropped_rows.append(make_row(row, "STOPWORD", start, end, mention))
             continue
 
         if is_digits_only(mention):
-            dropped_rows.append(make_row(row, "DIGITS_ONLY"))
+            dropped_rows.append(make_row(row, "DIGITS_ONLY", start, end, mention))
             continue
 
         if is_blacklisted(mention):
-            dropped_rows.append(make_row(row, "BLACKLIST"))
+            dropped_rows.append(make_row(row, "BLACKLIST", start, end, mention))
             continue
 
         if is_lab_value_pattern(mention):
-            dropped_rows.append(make_row(row, "LAB_VALUE"))
+            dropped_rows.append(make_row(row, "LAB_VALUE", start, end, mention))
             continue
 
-        kept_rows.append(make_row(row))
+        kept_rows.append(make_row(row, refined_start=start, refined_end=end, refined_mention=mention))
 
     kept_df = pd.DataFrame(kept_rows)
     dropped_df = pd.DataFrame(dropped_rows)

@@ -30,6 +30,7 @@ import pandas as pd
 import spacy
 import torch
 import torch.nn.functional as F
+from torch.amp import autocast, GradScaler
 from torch.utils.data import Dataset, DataLoader
 from tqdm import tqdm
 from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
@@ -78,14 +79,125 @@ def clamp_str(s: Optional[str], max_len: int = 2000) -> str:
     return s[:max_len] if len(s) > max_len else s
 
 
+def normalize_concept_id(cid) -> str:
+    """Normalize concept ID to string, handling float/int/str formats.
+
+    Handles cases like:
+    - "123456789" -> "123456789"
+    - 123456789 -> "123456789"
+    - 123456789.0 -> "123456789"
+    - "1.23456789e+08" -> "123456789"
+    """
+    if cid is None or (isinstance(cid, float) and np.isnan(cid)):
+        return ""
+    s = str(cid).strip()
+    # Handle scientific notation and float format (e.g., "1.23e+08" or "123.0")
+    if 'e' in s.lower() or s.endswith('.0'):
+        try:
+            s = str(int(float(s)))
+        except (ValueError, OverflowError):
+            pass
+    return s
+
+
+def normalize_mention(text: Optional[str]) -> str:
+    """Normalize mention text for consistent handling.
+
+    Ensures identical mentions are treated consistently by:
+    - Converting to lowercase
+    - Collapsing multiple whitespace to single space
+    - Stripping leading/trailing whitespace
+    """
+    if text is None or (isinstance(text, float) and np.isnan(text)):
+        return ""
+    s = str(text).lower()
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
 def load_sentence_splitter():
     nlp = spacy.blank("en")
     nlp.add_pipe("sentencizer")
     return nlp
 
 
+class NoteContextCache:
+    """Cache sentence boundaries and section positions per note to avoid re-parsing."""
+
+    def __init__(self, nlp, note_text: Dict[str, str]):
+        self.nlp = nlp
+        self.note_text = note_text
+        self._sentence_cache: Dict[str, List[Tuple[int, int, str]]] = {}  # note_id -> [(start, end, text), ...]
+        self._section_cache: Dict[str, List[Tuple[int, str]]] = {}  # note_id -> [(pos, section_name), ...]
+
+    def _ensure_cached(self, note_id: str):
+        """Parse note and cache sentence/section boundaries if not already cached."""
+        if note_id in self._sentence_cache:
+            return
+
+        text = self.note_text.get(note_id, "")
+        if not text:
+            self._sentence_cache[note_id] = []
+            self._section_cache[note_id] = []
+            return
+
+        # Cache sentence boundaries
+        doc = self.nlp(text)
+        self._sentence_cache[note_id] = [
+            (sent.start_char, sent.end_char, sent.text.strip())
+            for sent in doc.sents
+        ]
+
+        # Cache section positions
+        text_lower = text.lower()
+        sections = []
+        for header in SECTION_HEADERS:
+            pos = 0
+            while True:
+                pos = text_lower.find(header, pos)
+                if pos == -1:
+                    break
+                sections.append((pos, header.rstrip(":")))
+                pos += 1
+        sections.sort()  # Sort by position
+        self._section_cache[note_id] = sections
+
+    def get_sentence_context(self, note_id: str, start: int, end: int, window: int = 200) -> str:
+        """Get sentence containing the mention, with fallback to window."""
+        self._ensure_cached(note_id)
+
+        # Find sentence containing the span
+        for sent_start, sent_end, sent_text in self._sentence_cache.get(note_id, []):
+            if sent_start <= start and end <= sent_end:
+                return sent_text
+
+        # Fallback: window around mention
+        text = self.note_text.get(note_id, "")
+        if not text:
+            return ""
+        left = max(0, start - window)
+        right = min(len(text), end + window)
+        return text[left:right].strip()
+
+    def get_section(self, note_id: str, offset: int) -> str:
+        """Extract section name for a given offset using cached boundaries."""
+        self._ensure_cached(note_id)
+
+        best_section = "unknown"
+        sections = self._section_cache.get(note_id, [])
+
+        # Binary search could be used here, but linear is fine for typical note sizes
+        for pos, section_name in sections:
+            if pos <= offset:
+                best_section = section_name
+            else:
+                break
+
+        return best_section
+
+
 def get_sentence_context(nlp, text: str, start: int, end: int, window: int = 200) -> str:
-    """Get sentence containing the mention, with fallback to window."""
+    """Get sentence containing the mention, with fallback to window. (Legacy, non-cached version)"""
     if not text:
         return ""
 
@@ -101,7 +213,7 @@ def get_sentence_context(nlp, text: str, start: int, end: int, window: int = 200
 
 
 def extract_section(text: str, offset: int) -> str:
-    """Extract section name for a given offset."""
+    """Extract section name for a given offset. (Legacy, non-cached version)"""
     if not text:
         return "unknown"
 
@@ -122,7 +234,15 @@ def extract_section(text: str, offset: int) -> str:
 class ConceptStore:
     """Load concept info from terms parquet."""
 
-    def __init__(self, parquet_path: str, max_synonyms: int = 10):
+    def __init__(self, parquet_path: str, max_synonyms: int = 20, display_synonyms: int = 10):
+        """
+        Args:
+            parquet_path: Path to terms parquet file
+            max_synonyms: Maximum synonyms to store per concept
+            display_synonyms: Maximum synonyms to show in model input
+        """
+        self.display_synonyms = display_synonyms
+
         df = pd.read_parquet(parquet_path)
         df["concept_id"] = df["concept_id"].astype(str)
         df["term"] = df["term"].astype(str)
@@ -159,7 +279,7 @@ class ConceptStore:
         pref = clamp_str(self.pref.get(cid), 256)
         fsn = clamp_str(self.fsn.get(cid), 256)
         tag = clamp_str(self.tags.get(cid), 64)
-        syns = self.synonyms.get(cid, [])[:5]
+        syns = self.synonyms.get(cid, [])[:self.display_synonyms]
 
         parts = []
         if pref:
@@ -338,8 +458,16 @@ def collate_fn(batch):
     }
 
 
-def compute_loss(model, batch, device, max_candidates: int = 20):
-    """Compute InfoNCE loss over candidates with detailed metrics (returns counts for proper averaging)."""
+def compute_loss(model, batch, device, label_smoothing: float = 0.0):
+    """Compute InfoNCE loss over candidates with detailed metrics (returns counts for proper averaging).
+
+    Args:
+        model: The cross-encoder model
+        batch: Batch of data from DataLoader
+        device: Device to run on
+        label_smoothing: Label smoothing factor (0.0 = no smoothing, 0.1 = typical value)
+            Helps prevent overconfident predictions and improves calibration.
+    """
     input_ids = batch["input_ids"].to(device)  # [B, C, L]
     attention_mask = batch["attention_mask"].to(device)
     gold_idxs = batch["gold_idxs"].to(device)  # [B]
@@ -355,11 +483,12 @@ def compute_loss(model, batch, device, max_candidates: int = 20):
     logits = model(input_ids=input_ids, attention_mask=attention_mask).logits  # [B*C, 1]
     logits = logits.view(B, C).squeeze(-1)  # [B, C]
 
-    # Mask invalid candidates with large negative value
-    logits = logits.masked_fill(~mask, -1e9)
+    # Mask invalid candidates with large negative value (use -1e4 for fp16 compatibility)
+    logits = logits.masked_fill(~mask, -1e4)
 
     # InfoNCE loss: softmax over candidates, cross-entropy with gold
-    loss = F.cross_entropy(logits, gold_idxs)
+    # Label smoothing prevents overconfident predictions and improves calibration
+    loss = F.cross_entropy(logits, gold_idxs, label_smoothing=label_smoothing)
 
     # Overall accuracy
     preds = logits.argmax(dim=1)
@@ -391,11 +520,17 @@ def compute_loss(model, batch, device, max_candidates: int = 20):
 def load_examples(
     linked_df: pd.DataFrame,
     gold_df: pd.DataFrame,
-    note_text: Dict[str, str],
-    nlp,
+    note_context_cache: NoteContextCache,
     topk: int = 20,
 ) -> List[RankingExample]:
-    """Load ranking examples from linked predictions."""
+    """Load ranking examples from linked predictions.
+
+    Args:
+        linked_df: DataFrame with linked predictions (must have concept_candidates column)
+        gold_df: DataFrame with gold annotations
+        note_context_cache: Cached note context (sentences/sections) for efficient lookup
+        topk: Maximum number of candidates to consider
+    """
 
     # Merge with gold
     gold_df = gold_df.rename(columns={"concept_id": "gold_concept_id"})
@@ -411,8 +546,9 @@ def load_examples(
         start = safe_int(row["start"])
         end = safe_int(row["end"])
 
-        # Get candidates and scores
-        candidates = split_pipe(row.get("concept_candidates", ""))[:topk]
+        # Get candidates and scores - normalize concept IDs to handle format mismatches
+        raw_candidates = split_pipe(row.get("concept_candidates", ""))[:topk]
+        candidates = [normalize_concept_id(c) for c in raw_candidates]
         scores_str = split_pipe(row.get("candidate_scores", ""))[:topk]
         scores = [float(s) if s else 0.0 for s in scores_str]
 
@@ -423,14 +559,15 @@ def load_examples(
         if not candidates:
             continue
 
-        gold_cid = str(row["gold_concept_id"])
+        # Normalize gold concept ID for comparison
+        gold_cid = normalize_concept_id(row["gold_concept_id"])
         gold_idx = candidates.index(gold_cid) if gold_cid in candidates else -1
 
-        # Get context
-        text = note_text.get(note_id, "")
-        mention = clamp_str(row.get("mention") or row.get("mention_raw", ""), 128)
-        context = get_sentence_context(nlp, text, start, end)
-        section = extract_section(text, start)
+        # Get context using cached parsing - use mention_raw to avoid data leakage
+        mention_raw = clamp_str(row.get("mention_raw") or row.get("mention", ""), 128)
+        mention = normalize_mention(mention_raw)  # Normalize for consistent handling
+        context = note_context_cache.get_sentence_context(note_id, start, end)
+        section = note_context_cache.get_section(note_id, start)
 
         examples.append(RankingExample(
             note_id=note_id,
@@ -453,7 +590,7 @@ def train(args):
     print(f"Device: {device}")
 
     # Load data
-    linked = pd.read_csv(args.linked, dtype={"note_id": str})
+    linked = pd.read_csv(args.linked, dtype={"note_id": str, "concept_candidates": str, "concept_id": str})
     gold = pd.read_csv(args.gold, dtype={"note_id": str, "concept_id": str})
     notes = pd.read_csv(args.notes, dtype={"note_id": str, "text": str})
     note_text = dict(zip(notes["note_id"], notes["text"]))
@@ -461,8 +598,10 @@ def train(args):
     print(f"Linked rows: {len(linked):,}")
     print(f"Gold rows: {len(gold):,}")
 
+    # Create cached context parser (avoids re-parsing notes for each mention)
     nlp = load_sentence_splitter()
-    examples = load_examples(linked, gold, note_text, nlp, topk=args.topk)
+    note_context_cache = NoteContextCache(nlp, note_text)
+    examples = load_examples(linked, gold, note_context_cache, topk=args.topk)
 
     # Report statistics
     gold_in_cands = sum(1 for e in examples if e.gold_idx >= 0)
@@ -489,7 +628,7 @@ def train(args):
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForSequenceClassification.from_pretrained(args.model, num_labels=1).to(device)
 
-    concept_store = ConceptStore(args.terms, max_synonyms=10)
+    concept_store = ConceptStore(args.terms, max_synonyms=20)
 
     train_ds = RankingDataset(train_examples, concept_store, tokenizer, args.max_len, args.topk, include_no_match=True)
     val_ds = RankingDataset(val_examples, concept_store, tokenizer, args.max_len, args.topk, include_no_match=True)
@@ -505,6 +644,17 @@ def train(args):
         num_warmup_steps=int(0.1 * total_steps),
         num_training_steps=total_steps,
     )
+
+    # Mixed precision training (fp16) for faster training on GPU
+    use_fp16 = args.fp16 and torch.cuda.is_available()
+    scaler = GradScaler("cuda") if use_fp16 else None
+    if use_fp16:
+        print("Using mixed precision training (fp16)")
+
+    # Label smoothing for better calibration
+    if args.label_smoothing > 0:
+        print(f"Using label smoothing: {args.label_smoothing}")
+    print("Mention normalization: enabled (lowercase + whitespace normalization)")
 
     best_val_acc = 0.0
     best_path = os.path.join(args.out_dir, "best")
@@ -540,10 +690,21 @@ def train(args):
 
         for batch in tqdm(train_loader, desc=f"Epoch {epoch} train"):
             optimizer.zero_grad()
-            loss, counts = compute_loss(model, batch, device, args.topk)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
+
+            # Mixed precision forward pass
+            if use_fp16:
+                with autocast("cuda"):
+                    loss, counts = compute_loss(model, batch, device, args.label_smoothing)
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss, counts = compute_loss(model, batch, device, args.label_smoothing)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
             scheduler.step()
 
             train_loss_sum += loss.item() * counts["n_total"]  # weighted by batch size
@@ -563,7 +724,7 @@ def train(args):
 
         with torch.no_grad():
             for batch in val_loader:
-                loss, counts = compute_loss(model, batch, device, args.topk)
+                loss, counts = compute_loss(model, batch, device, args.label_smoothing)
                 val_loss_sum += loss.item() * counts["n_total"]
                 for k in val_counts:
                     val_counts[k] += counts[k]
@@ -596,39 +757,48 @@ def predict(args):
     print(f"Device: {device}")
 
     # Load data
-    linked = pd.read_csv(args.linked, dtype={"note_id": str})
+    linked = pd.read_csv(args.linked, dtype={"note_id": str, "concept_candidates": str, "concept_id": str})
     notes = pd.read_csv(args.notes, dtype={"note_id": str, "text": str})
     note_text = dict(zip(notes["note_id"], notes["text"]))
 
+    # Create cached context parser (avoids re-parsing notes for each mention)
     nlp = load_sentence_splitter()
-    concept_store = ConceptStore(args.terms, max_synonyms=10)
+    note_context_cache = NoteContextCache(nlp, note_text)
+    concept_store = ConceptStore(args.terms, max_synonyms=20)
 
     # Load model
     tokenizer = AutoTokenizer.from_pretrained(args.ckpt)
     model = AutoModelForSequenceClassification.from_pretrained(args.ckpt).to(device)
     model.eval()
 
-    out_rows = []
+    # Phase 1: Preprocess all rows and build input texts
+    print("Phase 1: Building input texts...")
+    preprocessed = []  # List of (row_info, candidates, texts, no_match_idx) or None for empty rows
+    empty_rows = []  # Rows with no candidates
 
-    for _, row in tqdm(linked.iterrows(), total=len(linked), desc="Reranking"):
+    for _, row in tqdm(linked.iterrows(), total=len(linked), desc="Preprocessing"):
         note_id = str(row["note_id"])
         start = safe_int(row["start"])
         end = safe_int(row["end"])
 
-        candidates = split_pipe(row.get("concept_candidates", ""))[:args.topk]
+        # Normalize concept IDs to handle format mismatches (float, scientific notation)
+        raw_candidates = split_pipe(row.get("concept_candidates", ""))[:args.topk]
+        candidates = [normalize_concept_id(c) for c in raw_candidates]
         scores_str = split_pipe(row.get("candidate_scores", ""))[:args.topk]
         scores = [float(s) if s else 0.0 for s in scores_str]
 
-        # Pad scores to match candidates length (fix zip truncation bug)
+        # Pad scores to match candidates length
         while len(scores) < len(candidates):
             scores.append(0.0)
 
         if not candidates:
-            out_rows.append({
+            # Normalize mention for consistency with preprocessed rows
+            mention_raw = clamp_str(row.get("mention_raw") or row.get("mention", ""), 128)
+            empty_rows.append({
                 "note_id": note_id,
                 "start": start,
                 "end": end,
-                "mention": row.get("mention", ""),
+                "mention": normalize_mention(mention_raw),
                 "concept_id": "",
                 "concept_score": None,
                 "no_match": True,
@@ -638,11 +808,11 @@ def predict(args):
             })
             continue
 
-        # Get context
-        text = note_text.get(note_id, "")
-        mention = clamp_str(row.get("mention") or row.get("mention_raw", ""), 128)
-        context = get_sentence_context(nlp, text, start, end)
-        section = extract_section(text, start)
+        # Get context using cached parsing - use mention_raw to avoid data leakage
+        mention_raw = clamp_str(row.get("mention_raw") or row.get("mention", ""), 128)
+        mention = normalize_mention(mention_raw)  # Normalize for consistent handling
+        context = note_context_cache.get_sentence_context(note_id, start, end)
+        section = note_context_cache.get_section(note_id, start)
 
         # Build inputs for real candidates
         texts = []
@@ -659,45 +829,77 @@ def predict(args):
         no_match_idx = len(texts)
         texts.append(build_no_match_input(mention, context, section))
 
-        # Score all options (candidates + NO_MATCH)
+        preprocessed.append({
+            "note_id": note_id,
+            "start": start,
+            "end": end,
+            "mention": mention,
+            "candidates": candidates,
+            "texts": texts,
+            "no_match_idx": no_match_idx,
+        })
+
+    # Phase 2: Batched inference
+    print(f"Phase 2: Batched inference on {len(preprocessed):,} rows (batch_size={args.inference_batch})...")
+    inference_batch_size = args.inference_batch
+
+    out_rows = list(empty_rows)  # Start with empty rows
+
+    # Process in batches by flattening texts and tracking boundaries
+    for batch_start in tqdm(range(0, len(preprocessed), inference_batch_size), desc="Inference"):
+        batch_items = preprocessed[batch_start:batch_start + inference_batch_size]
+
+        # Flatten all texts from this batch
+        all_texts = []
+        boundaries = []  # (start_idx, end_idx, no_match_idx_within_item) for each item
+        for item in batch_items:
+            start_idx = len(all_texts)
+            all_texts.extend(item["texts"])
+            end_idx = len(all_texts)
+            boundaries.append((start_idx, end_idx, item["no_match_idx"]))
+
+        # Tokenize and run model
         encoded = tokenizer(
-            texts,
+            all_texts,
             padding=True,
             truncation=True,
             max_length=args.max_len,
             return_tensors="pt",
         ).to(device)
 
-        logits = model(**encoded).logits.squeeze(-1)  # [num_cands + 1]
-        probs = F.softmax(logits, dim=0).cpu().numpy()
+        all_logits = model(**encoded).logits.squeeze(-1).cpu()  # [total_texts]
 
-        # Check if NO_MATCH is top-ranked
-        no_match_prob = float(probs[no_match_idx])
-        best_idx = int(np.argmax(probs))
-        is_no_match = (best_idx == no_match_idx)
+        # Process each item's logits
+        for item, (start_idx, end_idx, no_match_idx) in zip(batch_items, boundaries):
+            logits = all_logits[start_idx:end_idx]
+            probs = F.softmax(logits, dim=0).numpy()
 
-        # Rerank only real candidates (exclude NO_MATCH from ranking)
-        real_probs = probs[:no_match_idx]
-        # Renormalize so candidate scores sum to 1 (excluding NO_MATCH)
-        real_probs_sum = real_probs.sum()
-        if real_probs_sum > 0:
-            real_probs = real_probs / real_probs_sum
-        ranked_indices = np.argsort(-real_probs)
-        ranked_cids = [candidates[i] for i in ranked_indices]
-        ranked_scores = [float(real_probs[i]) for i in ranked_indices]
+            # Check if NO_MATCH is top-ranked AND above confidence threshold
+            no_match_prob = float(probs[no_match_idx])
+            best_idx = int(np.argmax(probs))
+            is_no_match = (best_idx == no_match_idx) and (no_match_prob > args.no_match_threshold)
 
-        out_rows.append({
-            "note_id": note_id,
-            "start": start,
-            "end": end,
-            "mention": mention,
-            "concept_id": ranked_cids[0] if not is_no_match else "",
-            "concept_score": ranked_scores[0] if not is_no_match else None,
-            "no_match": is_no_match,
-            "no_match_score": no_match_prob,
-            "concept_candidates": "|".join(ranked_cids),
-            "candidate_scores": "|".join(f"{s:.4f}" for s in ranked_scores),
-        })
+            # Rerank only real candidates (exclude NO_MATCH from ranking)
+            real_probs = probs[:no_match_idx]
+            real_probs_sum = real_probs.sum()
+            if real_probs_sum > 0:
+                real_probs = real_probs / real_probs_sum
+            ranked_indices = np.argsort(-real_probs)
+            ranked_cids = [item["candidates"][i] for i in ranked_indices]
+            ranked_scores = [float(real_probs[i]) for i in ranked_indices]
+
+            out_rows.append({
+                "note_id": item["note_id"],
+                "start": item["start"],
+                "end": item["end"],
+                "mention": item["mention"],
+                "concept_id": ranked_cids[0] if not is_no_match else "",
+                "concept_score": ranked_scores[0] if not is_no_match else None,
+                "no_match": is_no_match,
+                "no_match_score": no_match_prob,
+                "concept_candidates": "|".join(ranked_cids),
+                "candidate_scores": "|".join(f"{s:.4f}" for s in ranked_scores),
+            })
 
     out_df = pd.DataFrame(out_rows)
     out_df.to_csv(args.out, index=False)
@@ -723,6 +925,9 @@ def main():
     train_parser.add_argument("--epochs", type=int, default=5)
     train_parser.add_argument("--val_split", type=float, default=0.1)
     train_parser.add_argument("--seed", type=int, default=42)
+    train_parser.add_argument("--fp16", action="store_true", help="Use mixed precision training (fp16)")
+    train_parser.add_argument("--label_smoothing", type=float, default=0.1,
+                              help="Label smoothing factor (0.0=none, 0.1=typical). Prevents overconfident predictions.")
 
     # Predict
     pred_parser = subparsers.add_parser("predict")
@@ -733,6 +938,10 @@ def main():
     pred_parser.add_argument("--out", required=True, help="Output CSV")
     pred_parser.add_argument("--topk", type=int, default=20)
     pred_parser.add_argument("--max_len", type=int, default=256)
+    pred_parser.add_argument("--inference_batch", type=int, default=32,
+                             help="Number of rows to process in parallel during inference")
+    pred_parser.add_argument("--no_match_threshold", type=float, default=0.5,
+                             help="Only predict no_match if no_match_score > threshold")
 
     args = parser.parse_args()
 
@@ -747,12 +956,15 @@ if __name__ == "__main__":
 
 
 # Training:
-# python research/scripts/concept_id_reranking/crossenc_reranker_v2.py train \
-#   --linked research/results/pred_test/train_linked.csv \
-#   --gold research/data/train_annotations_cleaned.csv \
-#   --notes research/data/mimic-iv_notes_training_set.csv \
-#   --terms research/data/snomedgraph/terms.parquet \
-#   --out_dir research/models/reranker_v2
+# python research/scripts/concept_id_reranking/crossenc_reranker_v2.py train   \
+# --linked research/results/pred_test/mentions_train_gold_linked_meanpool.csv   \
+# --gold research/data/train_annotations_cleaned.csv   \   
+# --notes research/data/mimic-iv_notes_training_set.csv  \ 
+# --terms research/data/snomedgraph/terms.parquet   \
+# --out_dir research/models/reranker_v2   \
+# --topk 20   \
+# --batch 4   \
+# --epochs 5
 
 # Prediction:
 # python research/scripts/concept_id_reranking/crossenc_reranker_v2.py predict \
@@ -761,3 +973,24 @@ if __name__ == "__main__":
 #   --terms research/data/snomedgraph/terms.parquet \
 #   --ckpt research/models/reranker_v2/best \
 #   --out research/results/pred_test/test_reranked.csv
+
+
+
+
+# python research/scripts/concept_id_reranking/crossenc_reranker_v2.py train \
+#   --linked research/results/pred_test/mentions_train_gold_linked_meanpool.csv \
+#   --gold research/data/train_annotations_cleaned.csv \
+#   --notes research/data/mimic-iv_notes_training_set.csv \
+#   --terms research/data/snomedgraph/terms_with_mention_indexed_output_meanpool.parquet \
+#   --out_dir research/models/reranker_v3 \
+#   --label_smoothing 0.1 \
+#   --fp16 \
+#   --batch 4 \
+#   --epochs 5
+
+# python research/scripts/concept_id_reranking/crossenc_reranker_v2.py predict \
+#   --linked research/results/pred_test/merged_gliner_dict_final_linked_meanpool.csv \
+#   --notes research/data/mimic-iv_notes_test_set.csv \
+#   --terms research/data/snomedgraph/terms_with_mention_indexed_output_meanpool.parquet \
+#   --ckpt research/models/reranker_v3/best \
+#   --out research/results/pred_test/merged_gliner_dict_final_reranked_v3.csv
