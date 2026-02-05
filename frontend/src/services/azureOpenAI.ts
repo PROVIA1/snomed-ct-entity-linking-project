@@ -194,7 +194,7 @@ function buildChatContext(noteText: string, entities: LinkedEntity[], annotation
     const key = `${e.start}_${e.end}_${e.mention}`;
     const annotation = annotations[key];
     const status = annotation ? (annotation === '__NOT_LINKED__' ? 'marked as not linked' : `selected: ${annotation}`) : 'pending review';
-    const topCandidates = e.candidates.slice(0, 3).map(c => `${c.term} (${c.conceptId}, ${(c.score * 100).toFixed(0)}%)`).join(', ');
+    const topCandidates = e.candidates.slice(0, 3).map(c => `${c.term} (${c.conceptId}, ${(c.score * 100).toFixed(1)}%)`).join(', ');
     return `- "${e.mention}" [${e.entityType}]: ${status}. Candidates: ${topCandidates}`;
   }).join('\n');
 

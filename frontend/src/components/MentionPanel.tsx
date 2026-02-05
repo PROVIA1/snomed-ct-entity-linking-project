@@ -28,12 +28,19 @@ type TabType = 'candidates' | 'hierarchy';
 
 /**
  * Color for an individual candidate's score.
- * Uses simple thresholds since this is just showing one score.
+ * Granular tiers in the 90s range where most scores fall.
  */
 function getScoreTextColor(score: number): string {
-  if (score >= 0.90) return 'text-emerald-600';
-  if (score >= 0.80) return 'text-amber-600';
-  return 'text-rose-600';
+  // Fine-grained tiers in the 90s
+  if (score >= 0.98) return 'text-emerald-600';  // 98-100%
+  if (score >= 0.96) return 'text-emerald-500';  // 96-98%
+  if (score >= 0.94) return 'text-teal-500';     // 94-96%
+  if (score >= 0.92) return 'text-cyan-600';     // 92-94%
+  if (score >= 0.90) return 'text-sky-600';      // 90-92%
+  // Coarser tiers below 90%
+  if (score >= 0.80) return 'text-amber-500';    // 80-90%
+  if (score >= 0.60) return 'text-orange-500';   // 60-80%
+  return 'text-rose-600';                         // <60%
 }
 
 function ContextPreview({ text, start, end, mention }: { text: string; start: number; end: number; mention: string }) {
@@ -91,7 +98,7 @@ function CandidateCard({
             {/* Rank & Score */}
             <div className="flex-shrink-0 w-12 text-center">
               <div className={`text-lg font-bold ${getScoreTextColor(candidate.score)}`}>
-                {(candidate.score * 100).toFixed(0)}%
+                {(candidate.score * 100).toFixed(1)}%
               </div>
               <div className="text-xs text-slate-400">#{index + 1}</div>
             </div>

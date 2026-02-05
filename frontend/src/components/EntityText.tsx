@@ -14,10 +14,15 @@ function getEntityKey(entity: LinkedEntity) {
 }
 
 /**
- * Get styles based on urgency level (combines confidence + score similarity).
- * - High urgency (red): Low confidence AND/OR similar competing scores
- * - Medium urgency (amber): Some uncertainty worth reviewing
- * - Low urgency (green): High confidence with clear winner
+ * Get highlight styles based on ambiguity level.
+ *
+ * The color indicates how "uncertain" the top prediction is due to similarly-scored
+ * alternatives. It's NOT just about confidence - a 95% score can still be ambiguous
+ * if other candidates also scored 94%.
+ *
+ * - High ambiguity (red): Multiple candidates with similar scores - needs review
+ * - Medium ambiguity (amber): Some competing candidates - worth checking
+ * - Low ambiguity (green): Clear winner among candidates - likely correct
  */
 function getUrgencyStyles(entity: LinkedEntity, isReviewed: boolean, isActive: boolean): string {
   if (isActive) {
@@ -42,7 +47,8 @@ function getUrgencyStyles(entity: LinkedEntity, isReviewed: boolean, isActive: b
 }
 
 /**
- * Get the color for the ambiguity score badge.
+ * Get text color for the confidence % badge based on ambiguity.
+ * Matches the highlight color to indicate uncertainty from competing candidates.
  */
 function getScoreBadgeColor(entity: LinkedEntity): string {
   const urgency = getUrgencyLevel(entity.candidates);
@@ -110,21 +116,45 @@ export function EntityText({
 
         const styles = getUrgencyStyles(entity, isReviewed, isActive);
         const topScore = entity.candidates[0]?.score ?? 0;
+        const urgency = getUrgencyLevel(entity.candidates);
+
+        // Build tooltip explaining the highlight color
+        const getUrgencyTooltip = () => {
+          const gapToNext = entity.candidates.length > 1
+            ? ((entity.candidates[0].score - entity.candidates[1].score) * 100).toFixed(1)
+            : 'N/A';
+          switch (urgency) {
+            case 'high':
+              return `Score: ${(topScore * 100).toFixed(1)}% (gap to next: ${gapToNext}%) — Close alternatives, review needed`;
+            case 'medium':
+              return `Score: ${(topScore * 100).toFixed(1)}% (gap to next: ${gapToNext}%) — Some competition`;
+            case 'low':
+              return `Score: ${(topScore * 100).toFixed(1)}% (gap to next: ${gapToNext}%) — Clear winner`;
+          }
+        };
+
+        const tooltipText = isReviewed ? 'Reviewed' : getUrgencyTooltip();
 
         return (
-          <button
-            key={i}
-            onClick={() => onEntityClick(isActive ? '' : key)}
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-base font-medium transition-all ${styles}`}
-          >
-            {segment.content}
-            {isReviewed && <Check className="w-3.5 h-3.5 text-emerald-600" />}
-            {!isReviewed && (
-              <span className={`text-xs font-normal ${getScoreBadgeColor(entity)}`}>
-                {(topScore * 100).toFixed(0)}%
-              </span>
-            )}
-          </button>
+          <span key={i} className="relative inline-block group">
+            <button
+              onClick={() => onEntityClick(isActive ? '' : key)}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-base font-medium transition-all ${styles}`}
+            >
+              {segment.content}
+              {isReviewed && <Check className="w-3.5 h-3.5 text-emerald-600" />}
+              {!isReviewed && (
+                <span className={`text-xs font-normal ${getScoreBadgeColor(entity)}`}>
+                  {(topScore * 100).toFixed(1)}%
+                </span>
+              )}
+            </button>
+            {/* Instant tooltip on hover */}
+            <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 text-xs text-white bg-slate-800 rounded shadow-lg whitespace-nowrap opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-opacity z-50 pointer-events-none">
+              {tooltipText}
+              <span className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-slate-800" />
+            </span>
+          </span>
         );
       })}
     </div>

@@ -346,8 +346,26 @@ function AppContent() {
           </div>
         )}
 
+        {/* Loading State */}
+        {isLoading && !showInput && (
+          <div className="mt-6 flex flex-col items-center justify-center py-16">
+            <Loader2 className="w-12 h-12 text-blue-500 animate-spin mb-4" />
+            <h3 className="text-lg font-medium text-slate-700 mb-2">
+              Extracting entities...
+            </h3>
+            <p className="text-sm text-slate-500 text-center max-w-md">
+              Identifying medical terms and linking them to SNOMED CT concepts.
+              {apiStatus === 'starting' && (
+                <span className="block mt-2 text-amber-600">
+                  API is warming up. First request may take 30-60 seconds.
+                </span>
+              )}
+            </p>
+          </div>
+        )}
+
         {/* Results */}
-        {result && !showInput && (
+        {result && !showInput && !isLoading && (
           <div className="mt-6">
             {/* Edit text button */}
             <div className="flex justify-between items-center mb-4">
