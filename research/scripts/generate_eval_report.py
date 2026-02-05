@@ -23,6 +23,16 @@ import pandas as pd
 import numpy as np
 import scipy.sparse as sp
 
+# Prefer reusable utilities where available
+try:
+    from research.scripts.evaluation.report_utils import (
+        load_concept_names as _load_concept_names,
+        generate_html_report as _generate_html_report,
+    )
+except Exception:
+    _load_concept_names = None
+    _generate_html_report = None
+
 
 def load_concept_names(terms_path: str) -> Dict[str, str]:
     """
@@ -1162,7 +1172,11 @@ def main():
 
     # Load concept names for human-readable display
     print(f"Loading concept names: {args.terms}")
-    concept_names = load_concept_names(args.terms)
+    # Use shared loader if available
+    if _load_concept_names is not None:
+        concept_names = _load_concept_names(args.terms)
+    else:
+        concept_names = load_concept_names(args.terms)
     print(f"Loaded {len(concept_names):,} concept names")
 
     # Load metrics if provided
@@ -1173,18 +1187,34 @@ def main():
     print(f"Context window: {args.context_window} chars | Extended: {args.extended_context} chars")
 
     # Generate report
-    generate_html_report(
-        pred_df=pred_df,
-        gt_df=gt_df,
-        notes_df=notes_df,
-        metrics=metrics,
-        output_path=Path(args.output),
-        title=args.title,
-        context_window=args.context_window,
-        extended_context_window=args.extended_context,
-        n_examples=args.n_examples,
-        concept_names=concept_names
-    )
+    if _generate_html_report is not None:
+        output_path = _generate_html_report(
+            pred_df=pred_df,
+            gt_df=gt_df,
+            notes_df=notes_df,
+            metrics=metrics,
+            output_path=Path(args.output),
+            title=args.title,
+            context_window=args.context_window,
+            extended_context_window=args.extended_context,
+            n_examples=args.n_examples,
+            concept_names=concept_names,
+        )
+        print(f"Report saved to: {output_path}")
+    else:
+        output_path = generate_html_report(
+            pred_df=pred_df,
+            gt_df=gt_df,
+            notes_df=notes_df,
+            metrics=metrics,
+            output_path=Path(args.output),
+            title=args.title,
+            context_window=args.context_window,
+            extended_context_window=args.extended_context,
+            n_examples=args.n_examples,
+            concept_names=concept_names,
+        )
+        print(f"Report saved to: {output_path}")
 
 
 if __name__ == '__main__':
