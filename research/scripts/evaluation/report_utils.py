@@ -8,6 +8,7 @@ reused by the full pipeline, unit tests, and the standalone CLI.
 from __future__ import annotations
 
 import html as html_lib
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -15,6 +16,13 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
+
+logger = logging.getLogger(__name__)
+
+# SNOMED CT description type ID for Fully Specified Name (FSN).
+# FSN is the unambiguous, unique description for a concept in SNOMED CT.
+# Reference: https://confluence.ihtsdotools.org/display/DOCGLOSS/Fully+Specified+Name
+FSN_TYPE_ID: int = 900000000000003001
 
 
 def load_concept_names(terms_path: str) -> Dict[str, str]:
@@ -26,21 +34,23 @@ def load_concept_names(terms_path: str) -> Dict[str, str]:
         df = pd.read_parquet(terms_path)
         df["concept_id"] = df["concept_id"].astype(str)
 
-        FSN_TYPE = 900000000000003001
-
-        fsn_df = df[df["desc_type_id"] == FSN_TYPE].drop_duplicates(
+        fsn_df = df[df["desc_type_id"] == FSN_TYPE_ID].drop_duplicates(
             subset="concept_id"
         )
         fsn_map = dict(zip(fsn_df["concept_id"], fsn_df["term"]))
 
-        syn_df = df[df["desc_type_id"] != FSN_TYPE].drop_duplicates(
+        syn_df = df[df["desc_type_id"] != FSN_TYPE_ID].drop_duplicates(
             subset="concept_id"
         )
         syn_map = dict(zip(syn_df["concept_id"], syn_df["term"]))
 
         concept_names = {**syn_map, **fsn_map}
         return concept_names
-    except Exception:
+    except (FileNotFoundError, OSError) as e:
+        logger.warning("Could not read terms file %s: %s", terms_path, e)
+        return {}
+    except (KeyError, ValueError) as e:
+        logger.warning("Invalid terms file format %s: %s", terms_path, e)
         return {}
 
 
@@ -128,15 +138,15 @@ def compute_linking_metrics(pred_df: pd.DataFrame, gt_df: pd.DataFrame) -> dict:
     Linking metrics for spans that exactly match in position.
     """
     pred_concepts = {}
-    for _, row in pred_df.iterrows():
-        pred_concepts[(row["note_id"], int(row["start"]), int(row["end"]))] = str(
-            row.get("concept_id", "")
+    for row in pred_df.itertuples():
+        pred_concepts[(row.note_id, int(row.start), int(row.end))] = str(
+            getattr(row, "concept_id", "")
         )
 
     gt_concepts = {}
-    for _, row in gt_df.iterrows():
-        gt_concepts[(row["note_id"], int(row["start"]), int(row["end"]))] = str(
-            row.get("concept_id", "")
+    for row in gt_df.itertuples():
+        gt_concepts[(row.note_id, int(row.start), int(row.end))] = str(
+            getattr(row, "concept_id", "")
         )
 
     matching_spans = set(pred_concepts.keys()) & set(gt_concepts.keys())
@@ -166,15 +176,15 @@ def compute_combined_metrics(pred_df: pd.DataFrame, gt_df: pd.DataFrame) -> dict
     - fn_spans, fp_spans
     """
     pred_spans = {}
-    for _, row in pred_df.iterrows():
-        pred_spans[(row["note_id"], int(row["start"]), int(row["end"]))] = str(
-            row.get("concept_id", "")
+    for row in pred_df.itertuples():
+        pred_spans[(row.note_id, int(row.start), int(row.end))] = str(
+            getattr(row, "concept_id", "")
         )
 
     gt_spans = {}
-    for _, row in gt_df.iterrows():
-        gt_spans[(row["note_id"], int(row["start"]), int(row["end"]))] = str(
-            row.get("concept_id", "")
+    for row in gt_df.itertuples():
+        gt_spans[(row.note_id, int(row.start), int(row.end))] = str(
+            getattr(row, "concept_id", "")
         )
 
     pred_keys = set(pred_spans.keys())
@@ -269,18 +279,26 @@ def get_error_examples(
     concept_names = concept_names or {}
     examples: List[dict] = []
 
-    note_texts = dict(zip(notes_df["note_id"], notes_df["text"]))
+    # Build a lazy lookup for note texts - only index notes_df, don't copy all text
+    notes_df_indexed = notes_df.set_index("note_id")
+
+    def get_note_text(note_id: str) -> str:
+        """Lazily fetch note text only when needed."""
+        try:
+            return notes_df_indexed.loc[note_id, "text"]
+        except KeyError:
+            return ""
 
     pred_spans = {}
-    for _, row in pred_df.iterrows():
-        pred_spans[(row["note_id"], int(row["start"]), int(row["end"]))] = str(
-            row.get("concept_id", "")
+    for row in pred_df.itertuples():
+        pred_spans[(row.note_id, int(row.start), int(row.end))] = str(
+            getattr(row, "concept_id", "")
         )
 
     gt_spans = {}
-    for _, row in gt_df.iterrows():
-        gt_spans[(row["note_id"], int(row["start"]), int(row["end"]))] = str(
-            row.get("concept_id", "")
+    for row in gt_df.itertuples():
+        gt_spans[(row.note_id, int(row.start), int(row.end))] = str(
+            getattr(row, "concept_id", "")
         )
 
     matching_keys = set(pred_spans.keys()) & set(gt_spans.keys())
@@ -297,7 +315,7 @@ def get_error_examples(
         gt_cid = gt_spans[key]
         pred_cid = pred_spans[key]
         if gt_cid != pred_cid:
-            text = note_texts.get(note_id, "")
+            text = get_note_text(note_id)
             compact_ctx = extract_context_window(text, start, end, context_window)
             extended_ctx = extract_context_window(
                 text, start, end, extended_context_window
@@ -328,7 +346,7 @@ def get_error_examples(
             break
         note_id, start, end = key
         gt_cid = gt_spans[key]
-        text = note_texts.get(note_id, "")
+        text = get_note_text(note_id)
         compact_ctx = extract_context_window(text, start, end, context_window)
         extended_ctx = extract_context_window(text, start, end, extended_context_window)
 
@@ -357,7 +375,7 @@ def get_error_examples(
             break
         note_id, start, end = key
         pred_cid = pred_spans[key]
-        text = note_texts.get(note_id, "")
+        text = get_note_text(note_id)
         compact_ctx = extract_context_window(text, start, end, context_window)
         extended_ctx = extract_context_window(text, start, end, extended_context_window)
 
@@ -392,19 +410,19 @@ def generate_document_view(
 ) -> dict:
     concept_names = concept_names or {}
 
-    note_preds = pred_df[pred_df["note_id"] == note_id].copy()
-    note_gt = gt_df[gt_df["note_id"] == note_id].copy()
+    note_preds = pred_df[pred_df["note_id"] == note_id]
+    note_gt = gt_df[gt_df["note_id"] == note_id]
 
     pred_spans = {}
-    for _, row in note_preds.iterrows():
-        pred_spans[(int(row["start"]), int(row["end"]))] = str(
-            row.get("concept_id", "")
+    for row in note_preds.itertuples():
+        pred_spans[(int(row.start), int(row.end))] = str(
+            getattr(row, "concept_id", "")
         )
 
     gt_spans = {}
-    for _, row in note_gt.iterrows():
-        gt_spans[(int(row["start"]), int(row["end"]))] = str(
-            row.get("concept_id", "")
+    for row in note_gt.itertuples():
+        gt_spans[(int(row.start), int(row.end))] = str(
+            getattr(row, "concept_id", "")
         )
 
     pred_keys = set(pred_spans.keys())
