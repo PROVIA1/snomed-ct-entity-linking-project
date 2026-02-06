@@ -323,14 +323,16 @@ def get_error_examples(pred_df: pd.DataFrame, gt_df: pd.DataFrame,
                        context_window: int = 100, extended_context_window: int = 300,
                        concept_names: Dict[str, str] = None) -> list:
     """
-    Get examples of errors for analysis with context windows.
+    Get examples for analysis - all predictions from first document, sorted by position.
 
-    Returns 4 error types:
+    Shows all 4 categories in document order:
+    - Correct: span matched AND concept matched
     - Wrong Concept: span matched but concept wrong
-    - False Negative: missed span entirely
-    - False Positive: extra span prediction
+    - Missed Span: ground truth span not predicted (FN)
+    - Extra Prediction: predicted span not in ground truth (FP)
 
     Args:
+        n_examples: max examples to return (will show all from first doc up to this limit)
         context_window: chars before/after for compact view
         extended_context_window: chars before/after for expanded view
         concept_names: dict mapping concept_id -> human-readable name
@@ -341,7 +343,7 @@ def get_error_examples(pred_df: pd.DataFrame, gt_df: pd.DataFrame,
     # Get note texts
     note_texts = dict(zip(notes_df['note_id'], notes_df['text']))
 
-    # Build lookups
+    # Build lookups: (note_id, start, end) -> concept_id
     pred_spans = {}
     for _, row in pred_df.iterrows():
         key = (row['note_id'], int(row['start']), int(row['end']))
@@ -355,58 +357,63 @@ def get_error_examples(pred_df: pd.DataFrame, gt_df: pd.DataFrame,
     pred_keys = set(pred_spans.keys())
     gt_keys = set(gt_spans.keys())
 
-    # Classify spans
-    matching_keys = pred_keys & gt_keys
-    fn_keys = gt_keys - pred_keys
-    fp_keys = pred_keys - gt_keys
+    # Get first document (sorted by note_id for consistency)
+    all_note_ids = sorted(set(k[0] for k in pred_keys | gt_keys))
+    if not all_note_ids:
+        return examples
 
-    # Allocate examples across categories
-    n_per_category = n_examples // 4
+    first_note_id = all_note_ids[0]
+    text = note_texts.get(first_note_id, '')
 
-    # 1. Wrong concept examples (span matched but wrong concept)
-    wrong_concept_count = 0
+    # Get all spans for this document
+    doc_pred_keys = {k for k in pred_keys if k[0] == first_note_id}
+    doc_gt_keys = {k for k in gt_keys if k[0] == first_note_id}
+
+    # Classify spans for this document
+    matching_keys = doc_pred_keys & doc_gt_keys
+    fn_keys = doc_gt_keys - doc_pred_keys
+    fp_keys = doc_pred_keys - doc_gt_keys
+
+    # Build list of all spans with their classification
+    all_spans = []
+
+    # Matching spans: check if concept is correct or wrong
     for key in matching_keys:
-        if wrong_concept_count >= n_per_category:
-            break
         note_id, start, end = key
         gt_cid = gt_spans[key]
         pred_cid = pred_spans[key]
-        if gt_cid != pred_cid:
-            text = note_texts.get(note_id, '')
-            compact_ctx = extract_context_window(text, start, end, context_window)
-            extended_ctx = extract_context_window(text, start, end, extended_context_window)
+        if gt_cid == pred_cid:
+            span_type = 'Correct'
+        else:
+            span_type = 'Wrong Concept'
+        all_spans.append((start, end, span_type, gt_cid, pred_cid))
 
-            examples.append({
-                'type': 'Wrong Concept',
-                'note_id': note_id,
-                'start': start,
-                'end': end,
-                'mention': compact_ctx['mention_clean'][:100],
-                'context_before': compact_ctx['context_before'],
-                'context_after': compact_ctx['context_after'],
-                'extended_context_before': extended_ctx['context_before'],
-                'extended_context_after': extended_ctx['context_after'],
-                'gt_concept': gt_cid,
-                'gt_name': get_concept_name(gt_cid, concept_names, 60),
-                'pred_concept': pred_cid,
-                'pred_name': get_concept_name(pred_cid, concept_names, 60)
-            })
-            wrong_concept_count += 1
-
-    # 2. False negatives (missed spans)
-    fn_count = 0
+    # False negatives (missed spans)
     for key in fn_keys:
-        if fn_count >= n_per_category:
-            break
         note_id, start, end = key
         gt_cid = gt_spans[key]
-        text = note_texts.get(note_id, '')
+        all_spans.append((start, end, 'Missed Span', gt_cid, ''))
+
+    # False positives (extra predictions)
+    for key in fp_keys:
+        note_id, start, end = key
+        pred_cid = pred_spans[key]
+        all_spans.append((start, end, 'Extra Prediction', '', pred_cid))
+
+    # Sort by start position, then end position
+    all_spans.sort(key=lambda x: (x[0], x[1]))
+
+    # Build examples in document order
+    for start, end, span_type, gt_cid, pred_cid in all_spans:
+        if len(examples) >= n_examples:
+            break
+
         compact_ctx = extract_context_window(text, start, end, context_window)
         extended_ctx = extract_context_window(text, start, end, extended_context_window)
 
         examples.append({
-            'type': 'Missed Span',
-            'note_id': note_id,
+            'type': span_type,
+            'note_id': first_note_id,
             'start': start,
             'end': end,
             'mention': compact_ctx['mention_clean'][:100],
@@ -416,38 +423,9 @@ def get_error_examples(pred_df: pd.DataFrame, gt_df: pd.DataFrame,
             'extended_context_after': extended_ctx['context_after'],
             'gt_concept': gt_cid,
             'gt_name': get_concept_name(gt_cid, concept_names, 60),
-            'pred_concept': '',
-            'pred_name': ''
-        })
-        fn_count += 1
-
-    # 3. False positives (extra predictions)
-    fp_count = 0
-    for key in fp_keys:
-        if fp_count >= n_per_category:
-            break
-        note_id, start, end = key
-        pred_cid = pred_spans[key]
-        text = note_texts.get(note_id, '')
-        compact_ctx = extract_context_window(text, start, end, context_window)
-        extended_ctx = extract_context_window(text, start, end, extended_context_window)
-
-        examples.append({
-            'type': 'Extra Prediction',
-            'note_id': note_id,
-            'start': start,
-            'end': end,
-            'mention': compact_ctx['mention_clean'][:100],
-            'context_before': compact_ctx['context_before'],
-            'context_after': compact_ctx['context_after'],
-            'extended_context_before': extended_ctx['context_before'],
-            'extended_context_after': extended_ctx['context_after'],
-            'gt_concept': '',
-            'gt_name': '',
             'pred_concept': pred_cid,
             'pred_name': get_concept_name(pred_cid, concept_names, 60)
         })
-        fp_count += 1
 
     return examples
 
@@ -685,6 +663,7 @@ def generate_html_report(
             border: 1px solid #ddd;
         }}
         th {{ background: #f5f5f5; font-weight: 600; }}
+        .error-correct {{ background: #f0fff0; }}
         .error-fn {{ background: #fff0f0; }}
         .error-fp {{ background: #f5f5f5; }}
         .error-wrong-concept {{ background: #fffbf0; }}
@@ -1011,8 +990,8 @@ def generate_html_report(
     html += f"""    </div>
 
     <div class="card">
-        <h2>Error Analysis (Sample)</h2>
-        <p style="color: #666; font-size: 0.9em;">Click any row to expand and see more context. Shows concept names for easier analysis.</p>
+        <h2>Detailed Analysis (First Document)</h2>
+        <p style="color: #666; font-size: 0.9em;">All predictions from first document in order. Click any row to expand. Green=correct, Yellow=wrong concept, Red=missed, Gray=extra.</p>
         <table id="error-table">
             <tr>
                 <th style="width: 30px;"></th>
@@ -1026,19 +1005,20 @@ def generate_html_report(
         error_type = ex['type']
 
         # Determine styling based on error type
-        if error_type == 'Wrong Concept':
+        if error_type == 'Correct':
+            error_class = 'error-correct'
+            tag_text = 'CORRECT'
+            tag_style = 'background: #28a745; color: white;'
+        elif error_type == 'Wrong Concept':
             error_class = 'error-wrong-concept'
-            tag_class = 'tag-wrong-concept'
             tag_text = 'WRONG'
             tag_style = 'background: #ffc107; color: #000;'
         elif error_type == 'Missed Span':
             error_class = 'error-fn'
-            tag_class = 'tag-fn'
             tag_text = 'MISSED'
             tag_style = 'background: #dc3545; color: white;'
         else:  # Extra Prediction
             error_class = 'error-fp'
-            tag_class = 'tag-fp'
             tag_text = 'EXTRA'
             tag_style = 'background: #6c757d; color: white;'
 
@@ -1055,7 +1035,13 @@ def generate_html_report(
         pred_concept = ex.get('pred_concept', '')
         pred_name = ex.get('pred_name', '')
 
-        if gt_concept and pred_concept:
+        if error_type == 'Correct':
+            # Correct - show matched concept
+            concept_html = f"""<div style="font-size: 0.85em;">
+                <div style="color: #28a745;"><strong>Matched:</strong> {html_lib.escape(gt_name)}</div>
+                <div style="color: #888; font-size: 0.9em;">{gt_concept}</div>
+            </div>"""
+        elif gt_concept and pred_concept:
             # Wrong concept - show both
             concept_html = f"""<div style="font-size: 0.85em;">
                 <div style="color: #28a745;"><strong>GT:</strong> {html_lib.escape(gt_name)}</div>
@@ -1150,8 +1136,8 @@ def main():
                         help='Chars before/after span in compact view (default: 100)')
     parser.add_argument('--extended-context', type=int, default=300,
                         help='Chars before/after span in expanded view (default: 300)')
-    parser.add_argument('--n-examples', type=int, default=50,
-                        help='Number of error examples to show (default: 50)')
+    parser.add_argument('--n-examples', type=int, default=200,
+                        help='Max examples from first document to show (default: 200)')
 
     args = parser.parse_args()
 

@@ -63,10 +63,10 @@ def test_compute_combined_metrics_buckets():
 
 def test_generate_html_report_writes_file():
     pred = _df([
-        {"note_id": "n1", "start": 0, "end": 4, "concept_id": "A"},
+        {"note_id": "n1", "start": 0, "end": 4, "concept_id": 123456},
     ])
     gt = _df([
-        {"note_id": "n1", "start": 0, "end": 4, "concept_id": "A"},
+        {"note_id": "n1", "start": 0, "end": 4, "concept_id": 123456},
     ])
     notes = _df([
         {"note_id": "n1", "text": "ABCD EFGH IJK"},
