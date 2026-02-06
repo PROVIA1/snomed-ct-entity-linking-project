@@ -32,3 +32,7 @@ error_analysis/
 .python-version
 
 **/.DS_Store
+
+# temp files from make get-data
+temp_data.zip
+temp_extract/

@@ -158,3 +158,4 @@ qdrant-client
 pyarrow>=23.0.0
 fastapi>=0.115.0
 uvicorn[standard]>=0.34.0
+gdown>=5.0.0
