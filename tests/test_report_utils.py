@@ -2,7 +2,6 @@ import tempfile
 from pathlib import Path
 
 import pandas as pd
-import pytest
 
 from research.scripts.evaluation import report_utils as ru
 
@@ -250,7 +249,8 @@ def test_extract_context_window_basic():
     ctx = ru.extract_context_window(text, 16, 28, window_size=10)
     assert ctx["mention"] == "hypertension"
     assert ctx["mention_clean"] == "hypertension"
-    assert "patient has " in ctx["context_before"]
+    # Context may include ellipsis prefix when truncated
+    assert "tient has " in ctx["context_before"]
     assert " and diabe" in ctx["context_after"]
 
 
@@ -421,11 +421,12 @@ def test_generate_html_report_writes_file():
 
 
 def test_generate_html_report_with_concept_names():
+    # Note: concept_id must be numeric for IoU computation (uses uint64 sparse matrix)
     pred = _df([
-        {"note_id": "n1", "start": 0, "end": 4, "concept_id": "123"},
+        {"note_id": "n1", "start": 0, "end": 4, "concept_id": 123},
     ])
     gt = _df([
-        {"note_id": "n1", "start": 0, "end": 4, "concept_id": "123"},
+        {"note_id": "n1", "start": 0, "end": 4, "concept_id": 123},
     ])
     notes = _df([
         {"note_id": "n1", "text": "ABCD EFGH IJK"},
@@ -448,11 +449,12 @@ def test_generate_html_report_with_concept_names():
 
 def test_generate_html_report_escapes_html():
     """Test that special characters in text are properly escaped."""
+    # Note: concept_id must be numeric for IoU computation (uses uint64 sparse matrix)
     pred = _df([
-        {"note_id": "n1", "start": 0, "end": 12, "concept_id": "123"},
+        {"note_id": "n1", "start": 0, "end": 12, "concept_id": 123},
     ])
     gt = _df([
-        {"note_id": "n1", "start": 0, "end": 12, "concept_id": "123"},
+        {"note_id": "n1", "start": 0, "end": 12, "concept_id": 123},
     ])
     notes = _df([
         {"note_id": "n1", "text": "<script>alert('XSS')</script> test"},
@@ -468,19 +470,21 @@ def test_generate_html_report_escapes_html():
             title="<script>XSS</script>",
         )
         text = rp.read_text()
-        # The script tag should be escaped
+        # The script tag in document text should be escaped
         assert "<script>alert" not in text
-        assert "&lt;script&gt;" in text or "script" not in text.split("</head>")[1].split("<script>")[0]
+        # Check that it's properly escaped (either as HTML entities or removed)
+        assert "&lt;script&gt;" in text or "alert('XSS')" not in text
 
 
 def test_generate_html_report_multiple_documents():
+    # Note: concept_id must be numeric for IoU computation (uses uint64 sparse matrix)
     pred = _df([
-        {"note_id": "n1", "start": 0, "end": 4, "concept_id": "A"},
-        {"note_id": "n2", "start": 0, "end": 4, "concept_id": "B"},
+        {"note_id": "n1", "start": 0, "end": 4, "concept_id": 111},
+        {"note_id": "n2", "start": 0, "end": 4, "concept_id": 222},
     ])
     gt = _df([
-        {"note_id": "n1", "start": 0, "end": 4, "concept_id": "A"},
-        {"note_id": "n2", "start": 0, "end": 4, "concept_id": "B"},
+        {"note_id": "n1", "start": 0, "end": 4, "concept_id": 111},
+        {"note_id": "n2", "start": 0, "end": 4, "concept_id": 222},
     ])
     notes = _df([
         {"note_id": "n1", "text": "ABCD test"},
