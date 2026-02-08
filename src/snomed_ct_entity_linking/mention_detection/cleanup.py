@@ -54,6 +54,7 @@ SECTION_HEADERS = [
     "pertinent results:",
     "discharge medications:",
     "medications on admission:",
+    "___ on admission:",  # MIMIC anonymization pattern
     "discharge diagnosis:",
     "followup instructions:",
     "brief hospital course:",
