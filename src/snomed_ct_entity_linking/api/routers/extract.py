@@ -57,13 +57,21 @@ def _convert_to_api_entity(entity) -> LinkedEntity:
 
 
 @router.post("/extract", response_model=ExtractResponse)
-async def extract_entities(request: ExtractRequest, req: Request) -> ExtractResponse:
+async def extract_entities(
+    request: ExtractRequest,
+    req: Request,
+    no_context: bool = False,
+) -> ExtractResponse:
     """
     Extract medical entities from clinical text and link them to SNOMED-CT concepts.
 
     This endpoint runs the full pipeline:
     1. Mention detection (GLiNER + Aho-Corasick ensemble)
-    2. Concept linking (hybrid dense+sparse search)
+    2. Concept linking (KRISSBERT dense search)
+
+    Args:
+        no_context: If true, disables context-aware linking (uses mention only).
+                   Default is false (context is used for better disambiguation).
 
     Returns a list of linked entities with their positions and candidate concepts.
     """
@@ -84,6 +92,7 @@ async def extract_entities(request: ExtractRequest, req: Request) -> ExtractResp
         lambda: pipeline.extract(
             text=request.text,
             top_k=request.options.top_k_candidates,
+            use_context=not no_context,
         ),
     )
 
@@ -98,10 +107,16 @@ async def extract_entities(request: ExtractRequest, req: Request) -> ExtractResp
 
 @router.post("/extract/batch", response_model=ExtractBatchResponse)
 async def extract_entities_batch(
-    request: ExtractBatchRequest, req: Request
+    request: ExtractBatchRequest,
+    req: Request,
+    no_context: bool = False,
 ) -> ExtractBatchResponse:
     """
     Extract medical entities from multiple clinical texts in a single request.
+
+    Args:
+        no_context: If true, disables context-aware linking (uses mention only).
+                   Default is false (context is used for better disambiguation).
     """
     pipeline = req.app.state.pipeline
 
@@ -114,6 +129,7 @@ async def extract_entities_batch(
     start_time = time.perf_counter()
     executor = get_executor()
     loop = asyncio.get_event_loop()
+    use_context = not no_context
 
     results: list[ExtractBatchItem] = []
     successful = 0
@@ -127,6 +143,7 @@ async def extract_entities_batch(
                 lambda text=item.text: pipeline.extract(
                     text=text,
                     top_k=request.options.top_k_candidates,
+                    use_context=use_context,
                 ),
             )
 

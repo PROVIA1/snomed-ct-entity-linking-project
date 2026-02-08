@@ -1,22 +1,20 @@
 """
 Configuration management for SNOMED-CT Entity Linking.
 
-Loads configuration from YAML files with environment variable overrides.
+Simple config loading:
+- If path provided: load it (error if not found)
+- If no path: use package default
+
+Environment variables can override any setting.
 """
 
+import importlib.resources
 import os
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
-
-# Default config file locations (checked in order)
-CONFIG_SEARCH_PATHS = [
-    Path("config.yaml"),
-    Path("config/config.yaml"),
-    Path.home() / ".snomed_entity_linking" / "config.yaml",
-]
 
 
 class QdrantConfig(BaseModel):
@@ -90,30 +88,21 @@ class Config(BaseModel):
     api: ApiConfig = Field(default_factory=ApiConfig)
 
 
-def find_config_file() -> Path | None:
-    """Find the first existing config file from search paths."""
-    # Check environment variable first
-    env_path = os.environ.get("SNOMED_CONFIG")
-    if env_path:
-        path = Path(env_path)
-        if path.exists():
-            return path
-
-    # Check default paths
-    for path in CONFIG_SEARCH_PATHS:
-        if path.exists():
-            return path
-
-    return None
+def _get_package_default_config() -> Path:
+    """Get path to the default config bundled with the package."""
+    files = importlib.resources.files("snomed_ct_entity_linking.configs")
+    config_file = files / "default_config.yaml"
+    with importlib.resources.as_file(config_file) as path:
+        return path
 
 
-def load_yaml_config(path: Path) -> dict[str, Any]:
+def _load_yaml(path: Path) -> dict[str, Any]:
     """Load configuration from a YAML file."""
     with open(path) as f:
         return yaml.safe_load(f) or {}
 
 
-def apply_env_overrides(config_dict: dict[str, Any]) -> dict[str, Any]:
+def _apply_env_overrides(config_dict: dict[str, Any]) -> dict[str, Any]:
     """Apply environment variable overrides to config."""
     env_mappings = {
         "QDRANT_URL": ("qdrant", "url"),
@@ -146,26 +135,23 @@ def load_config(path: Path | str | None = None) -> Config:
     Load configuration from YAML file with environment overrides.
 
     Args:
-        path: Optional path to config file. If None, searches default locations.
+        path: Path to config file. If None, uses package default.
 
     Returns:
         Config object with all settings.
-    """
-    config_dict: dict[str, Any] = {}
 
-    # Find and load config file
+    Raises:
+        FileNotFoundError: If path is provided but file doesn't exist.
+    """
     if path is not None:
         config_path = Path(path)
-        if config_path.exists():
-            config_dict = load_yaml_config(config_path)
+        if not config_path.exists():
+            raise FileNotFoundError(f"Config file not found: {config_path}")
+        config_dict = _load_yaml(config_path)
     else:
-        config_path = find_config_file()
-        if config_path is not None:
-            config_dict = load_yaml_config(config_path)
+        config_dict = _load_yaml(_get_package_default_config())
 
-    # Apply environment overrides
-    config_dict = apply_env_overrides(config_dict)
-
+    config_dict = _apply_env_overrides(config_dict)
     return Config(**config_dict)
 
 
