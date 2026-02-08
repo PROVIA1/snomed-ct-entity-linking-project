@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import re
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -540,13 +541,13 @@ All options default to values from config.yaml.
     )
     parser.add_argument(
         "--terms",
-        required=True,
-        help="Path to terms.parquet (from extract-terms)",
+        default=config.data.terms_parquet,
+        help=f"Path to terms.parquet (default: {config.data.terms_parquet})",
     )
     parser.add_argument(
         "--output-dir",
-        required=True,
-        help="Output directory for metadata",
+        default=config.data.index_output_dir,
+        help=f"Output directory for metadata (default: {config.data.index_output_dir})",
     )
     parser.add_argument(
         "--qdrant-url",
@@ -570,11 +571,13 @@ All options default to values from config.yaml.
     )
     parser.add_argument(
         "--annotations",
-        help="Path to training annotations CSV (optional)",
+        default=config.data.train_annotations,
+        help=f"Path to training annotations CSV (default: {config.data.train_annotations})",
     )
     parser.add_argument(
         "--notes",
-        help="Path to training notes CSV (optional)",
+        default=config.data.train_notes,
+        help=f"Path to training notes CSV (default: {config.data.train_notes})",
     )
     parser.add_argument(
         "--batch-size",
@@ -596,6 +599,14 @@ All options default to values from config.yaml.
     )
 
     args = parser.parse_args()
+
+    # Validate required paths
+    if not args.terms:
+        print("Error: --terms is required (or set data.terms_parquet in config)")
+        sys.exit(1)
+    if not args.output_dir:
+        print("Error: --output-dir is required (or set data.index_output_dir in config)")
+        sys.exit(1)
 
     build_index(
         terms_path=args.terms,

@@ -40,3 +40,11 @@ api:
   host: "0.0.0.0"
   port: 8000
   workers: 1
+
+# Data paths for indexing/setup
+data:
+  rf2_root: "data/rf2"                    # SNOMED RF2 release directory
+  terms_parquet: "data/terms.parquet"     # Output of extract-terms / input for build-index
+  index_output_dir: "data/index"          # Output directory for build-index metadata
+  train_annotations: null                 # Training annotations CSV (optional)
+  train_notes: null                       # Training notes CSV (optional)

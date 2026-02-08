@@ -6,9 +6,12 @@ Creates a flat parquet file of terms suitable for indexing.
 
 import argparse
 import re
+import sys
 from pathlib import Path
 
 import pandas as pd
+
+from snomed_ct_entity_linking.config import get_config
 
 # Semantic tags to include (clinical concepts)
 DEFAULT_SEMANTIC_TAGS = {
@@ -202,6 +205,8 @@ def extract_snomed_terms(
 
 def main() -> None:
     """CLI entry point."""
+    config = get_config()
+
     parser = argparse.ArgumentParser(
         description="Extract SNOMED-CT terms from RF2 release",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -209,17 +214,19 @@ def main() -> None:
 Examples:
   extract-terms --rf2-root data/snomed/RF2_Release --output data/terms.parquet
   extract-terms --rf2-root /path/to/rf2 --output terms.parquet --language en
+
+If --rf2-root or --output are not provided, values from config.yaml are used.
 """,
     )
     parser.add_argument(
         "--rf2-root",
-        required=True,
-        help="Path to SNOMED RF2 release directory",
+        default=config.data.rf2_root,
+        help=f"Path to SNOMED RF2 release directory (default: {config.data.rf2_root})",
     )
     parser.add_argument(
         "--output",
-        required=True,
-        help="Output parquet file path",
+        default=config.data.terms_parquet,
+        help=f"Output parquet file path (default: {config.data.terms_parquet})",
     )
     parser.add_argument(
         "--language",
@@ -233,6 +240,14 @@ Examples:
     )
 
     args = parser.parse_args()
+
+    # Validate required paths
+    if not args.rf2_root:
+        print("Error: --rf2-root is required (or set data.rf2_root in config)")
+        sys.exit(1)
+    if not args.output:
+        print("Error: --output is required (or set data.terms_parquet in config)")
+        sys.exit(1)
 
     extract_snomed_terms(
         rf2_root=args.rf2_root,

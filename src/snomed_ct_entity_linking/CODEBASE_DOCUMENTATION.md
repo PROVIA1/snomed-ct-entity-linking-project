@@ -228,6 +228,7 @@ class Config(BaseModel):
     gliner: GlinerConfig      # GLiNER detector settings
     pipeline: PipelineConfig  # Feature flags
     api: ApiConfig           # API server settings
+    data: DataConfig         # Data paths for indexing/setup
 ```
 
 ### Key Settings Explained
@@ -254,6 +255,11 @@ class Config(BaseModel):
 | `api.host` | API server host | `0.0.0.0` |
 | `api.port` | API server port | `8000` |
 | `api.workers` | Number of uvicorn workers | `1` |
+| `data.rf2_root` | SNOMED RF2 release directory | `null` |
+| `data.terms_parquet` | terms.parquet path | `null` |
+| `data.index_output_dir` | Index output directory | `null` |
+| `data.train_annotations` | Training annotations CSV | `null` |
+| `data.train_notes` | Training notes CSV | `null` |
 
 ### Environment Variable Overrides
 
@@ -1187,14 +1193,20 @@ export TOP_K=10
 
 ## Appendix: CLI Commands
 
+All CLI commands use defaults from config. You can override via command-line arguments.
+
 ```bash
 # Start the API server
 uv run serve
 
 # Extract terms from SNOMED RF2 release
+# (uses data.rf2_root and data.terms_parquet from config, or specify explicitly)
+uv run extract-terms
 uv run extract-terms --rf2-root /path/to/rf2 --output terms.parquet
 
 # Build Qdrant index
+# (uses data.terms_parquet, data.index_output_dir from config, or specify explicitly)
+uv run build-index
 uv run build-index --terms terms.parquet --output-dir index/
 
 # Generate blacklist from training predictions

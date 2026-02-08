@@ -76,6 +76,16 @@ class ApiConfig(BaseModel):
     workers: int = Field(default=1)
 
 
+class DataConfig(BaseModel):
+    """Data paths for indexing and setup."""
+
+    rf2_root: str | None = Field(default=None)  # SNOMED RF2 release directory
+    terms_parquet: str | None = Field(default=None)  # Output of extract-terms
+    index_output_dir: str | None = Field(default=None)  # Index output directory
+    train_annotations: str | None = Field(default=None)  # Training annotations CSV
+    train_notes: str | None = Field(default=None)  # Training notes CSV
+
+
 class Config(BaseModel):
     """Root configuration."""
 
@@ -86,6 +96,7 @@ class Config(BaseModel):
     gliner: GlinerConfig = Field(default_factory=GlinerConfig)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
+    data: DataConfig = Field(default_factory=DataConfig)
 
 
 def _get_package_default_config() -> Path:
