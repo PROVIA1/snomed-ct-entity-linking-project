@@ -3,15 +3,14 @@ SNOMED-CT Entity Linking Library.
 
 Core library for detecting medical mentions in clinical text and linking them to SNOMED-CT concepts.
 
-See PRODUCTION_IMPLEMENTATION_REPORT.md for pipeline details.
+Uses KRISSBERT embeddings with entity markers for concept linking.
 """
 
 from snomed_ct_entity_linking.concept_linking import (
-    BM25SparseEncoder,
     ConceptLinkerService,
     ConceptMatch,
+    KRISSBERTEmbedder,
     LinkingResult,
-    SapBERTEmbedder,
 )
 from snomed_ct_entity_linking.mention_detection import (
     CleanupResult,
@@ -43,8 +42,7 @@ __all__ = [
     "DetectedMention",
     "CleanupResult",
     # Concept Linking
-    "SapBERTEmbedder",
-    "BM25SparseEncoder",
+    "KRISSBERTEmbedder",
     "ConceptLinkerService",
     "ConceptMatch",
     "LinkingResult",

@@ -14,6 +14,7 @@ class ConceptMatch:
     score: float
     semantic_tag: str | None = None
     source: str | None = None  # "snomed", "train_data", "athena_omop"
+    matched_term: str | None = None  # The synonym that matched (may differ from term)
 
 
 @dataclass

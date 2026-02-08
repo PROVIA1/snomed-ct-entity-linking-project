@@ -4,7 +4,7 @@ End-to-end entity linking pipeline.
 Orchestrates:
 1. Mention detection (GLiNER + Aho-Corasick ensemble)
 2. Post-processing (merge, cleanup, blacklist filter)
-3. Concept linking (hybrid dense+sparse search)
+3. Concept linking (KRISSBERT dense search with context)
 
 See PRODUCTION_IMPLEMENTATION_REPORT.md for pipeline details.
 """
@@ -28,6 +28,9 @@ from snomed_ct_entity_linking.mention_detection.span_merger import (
     merge_spans,
 )
 from snomed_ct_entity_linking.mention_detection.types import DetectedMention
+
+# Default KRISSBERT model
+DEFAULT_MODEL = "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
 
 
 @dataclass
@@ -59,20 +62,20 @@ class EntityLinkingPipeline:
     """
     End-to-end pipeline for SNOMED-CT entity linking.
 
-    Combines mention detection, cleanup, and concept linking.
+    Combines mention detection, cleanup, and KRISSBERT concept linking.
 
     Args:
         gliner_model_path: Path to GLiNER model directory
         entity_types_path: Path to entity_types.json
         surface_forms_path: Path to surface forms for dictionary spotter
         blacklist_path: Path to blacklist JSON
-        bm25_encoder_path: Path to BM25 encoder pickle
         qdrant_url: Qdrant server URL
         qdrant_collection: Qdrant collection name
-        sapbert_model: SapBERT model name or path
+        model_name: KRISSBERT model name or path
         use_gliner: Whether to use GLiNER detector
         use_dictionary: Whether to use dictionary spotter
         gliner_threshold: GLiNER confidence threshold
+        use_context: Whether to use context window for linking
     """
 
     def __init__(
@@ -81,25 +84,25 @@ class EntityLinkingPipeline:
         entity_types_path: str | Path | None = None,
         surface_forms_path: str | Path | None = None,
         blacklist_path: str | Path | None = None,
-        bm25_encoder_path: str | Path | None = None,
         qdrant_url: str = "http://localhost:6333",
-        qdrant_collection: str = "snomed_terms_sapbert_hybrid",
-        sapbert_model: str = "cambridgeltl/SapBERT-from-PubMedBERT-fulltext",
+        qdrant_collection: str = "snomed_krissbert",
+        model_name: str = DEFAULT_MODEL,
         use_gliner: bool = True,
         use_dictionary: bool = True,
         gliner_threshold: float = 0.5,
+        use_context: bool = True,
     ) -> None:
         self.gliner_model_path = Path(gliner_model_path) if gliner_model_path else None
         self.entity_types_path = Path(entity_types_path) if entity_types_path else None
         self.surface_forms_path = Path(surface_forms_path) if surface_forms_path else None
         self.blacklist_path = Path(blacklist_path) if blacklist_path else None
-        self.bm25_encoder_path = Path(bm25_encoder_path) if bm25_encoder_path else None
         self.qdrant_url = qdrant_url
         self.qdrant_collection = qdrant_collection
-        self.sapbert_model = sapbert_model
+        self.model_name = model_name
         self.use_gliner = use_gliner
         self.use_dictionary = use_dictionary
         self.gliner_threshold = gliner_threshold
+        self.use_context = use_context
 
         # Components (lazy loaded)
         self._gliner_detector: GLiNERDetector | None = None
@@ -132,10 +135,9 @@ class EntityLinkingPipeline:
             stopwords=DEFAULT_CLINICAL_STOPWORDS,
         )
 
-        # Load concept linker
+        # Load concept linker (KRISSBERT)
         self._concept_linker = ConceptLinkerService.load(
-            sapbert_model=self.sapbert_model,
-            bm25_encoder_path=self.bm25_encoder_path,
+            model_name=self.model_name,
             qdrant_url=self.qdrant_url,
             collection_name=self.qdrant_collection,
         )
@@ -158,6 +160,7 @@ class EntityLinkingPipeline:
         text: str,
         note_id: str | None = None,
         top_k: int = 5,
+        use_context: bool | None = None,
     ) -> ExtractionResult:
         """
         Run the full extraction pipeline on a document.
@@ -166,11 +169,15 @@ class EntityLinkingPipeline:
             text: Clinical text to process
             note_id: Optional document identifier
             top_k: Number of concept candidates to return
+            use_context: Whether to use context window (overrides instance setting)
 
         Returns:
             ExtractionResult with linked entities
         """
         start_time = time.perf_counter()
+
+        # Use instance setting if not overridden
+        use_context = use_context if use_context is not None else self.use_context
 
         if not text or not text.strip():
             return ExtractionResult(note_id=note_id)
@@ -210,27 +217,51 @@ class EntityLinkingPipeline:
                 processing_time_ms=elapsed_ms,
             )
 
-        # Step 4: Link to concepts
-        mention_texts = [m.text for m in cleaned_mentions]
-        linking_results = self._concept_linker.link_batch(mention_texts, top_k=top_k)
-
-        # Step 5: Build linked entities
+        # Step 4: Link to concepts with context
         entities: list[LinkedEntity] = []
-        for mention, link_result in zip(cleaned_mentions, linking_results, strict=True):
-            # Get top candidate
-            top_candidate = link_result.candidates[0] if link_result.candidates else None
 
-            entity = LinkedEntity(
-                start=mention.start,
-                end=mention.end,
-                mention=mention.text,
-                concept_id=top_candidate.concept_id if top_candidate else None,
-                concept_term=top_candidate.term if top_candidate else None,
-                concept_score=top_candidate.score if top_candidate else None,
-                semantic_tag=top_candidate.semantic_tag if top_candidate else None,
-                candidates=link_result.candidates,
-            )
-            entities.append(entity)
+        if use_context:
+            # Link each mention with document context
+            for mention in cleaned_mentions:
+                link_result = self._concept_linker.link_from_document(
+                    text=text,
+                    start=mention.start,
+                    end=mention.end,
+                    top_k=top_k,
+                )
+
+                top_candidate = link_result.candidates[0] if link_result.candidates else None
+
+                entity = LinkedEntity(
+                    start=mention.start,
+                    end=mention.end,
+                    mention=mention.text,
+                    concept_id=top_candidate.concept_id if top_candidate else None,
+                    concept_term=top_candidate.term if top_candidate else None,
+                    concept_score=top_candidate.score if top_candidate else None,
+                    semantic_tag=top_candidate.semantic_tag if top_candidate else None,
+                    candidates=link_result.candidates,
+                )
+                entities.append(entity)
+        else:
+            # Link without context (batch mode, faster)
+            mention_texts = [m.text for m in cleaned_mentions]
+            linking_results = self._concept_linker.link_batch(mention_texts, top_k=top_k)
+
+            for mention, link_result in zip(cleaned_mentions, linking_results, strict=True):
+                top_candidate = link_result.candidates[0] if link_result.candidates else None
+
+                entity = LinkedEntity(
+                    start=mention.start,
+                    end=mention.end,
+                    mention=mention.text,
+                    concept_id=top_candidate.concept_id if top_candidate else None,
+                    concept_term=top_candidate.term if top_candidate else None,
+                    concept_score=top_candidate.score if top_candidate else None,
+                    semantic_tag=top_candidate.semantic_tag if top_candidate else None,
+                    candidates=link_result.candidates,
+                )
+                entities.append(entity)
 
         elapsed_ms = (time.perf_counter() - start_time) * 1000
 
@@ -263,6 +294,7 @@ class EntityLinkingPipeline:
         texts: list[str],
         note_ids: list[str] | None = None,
         top_k: int = 5,
+        use_context: bool | None = None,
     ) -> list[ExtractionResult]:
         """
         Run the full extraction pipeline on multiple documents.
@@ -271,6 +303,7 @@ class EntityLinkingPipeline:
             texts: List of clinical texts
             note_ids: Optional list of document identifiers
             top_k: Number of concept candidates to return
+            use_context: Whether to use context window
 
         Returns:
             List of ExtractionResult objects
@@ -280,7 +313,7 @@ class EntityLinkingPipeline:
 
         results = []
         for text, note_id in zip(texts, note_ids, strict=True):
-            result = self.extract(text, note_id=note_id, top_k=top_k)
+            result = self.extract(text, note_id=note_id, top_k=top_k, use_context=use_context)
             results.append(result)
 
         return results
@@ -316,6 +349,7 @@ class EntityLinkingPipeline:
         self,
         mentions: list[str],
         top_k: int = 5,
+        semantic_types: list[str] | None = None,
     ) -> list[list[ConceptMatch]]:
         """
         Run only concept linking on pre-detected mentions.
@@ -323,6 +357,7 @@ class EntityLinkingPipeline:
         Args:
             mentions: List of mention texts
             top_k: Number of candidates per mention
+            semantic_types: Optional list of semantic types to filter by
 
         Returns:
             List of candidate lists, one per mention
@@ -333,5 +368,75 @@ class EntityLinkingPipeline:
         if not mentions:
             return []
 
-        results = self._concept_linker.link_batch(mentions, top_k=top_k)
+        results = self._concept_linker.link_batch(
+            mentions, top_k=top_k, semantic_types=semantic_types
+        )
         return [r.candidates for r in results]
+
+    def link_mention_with_context(
+        self,
+        mention: str,
+        left_context: str = "",
+        right_context: str = "",
+        top_k: int = 5,
+        semantic_types: list[str] | None = None,
+    ) -> list[ConceptMatch]:
+        """
+        Link a single mention with surrounding context.
+
+        Args:
+            mention: Mention text to link
+            left_context: Context before the mention
+            right_context: Context after the mention
+            top_k: Number of candidates to return
+            semantic_types: Optional list of semantic types to filter by
+
+        Returns:
+            List of ConceptMatch candidates
+        """
+        if not self._concept_linker or not self._concept_linker.is_loaded:
+            raise RuntimeError("Concept linker not loaded. Call load() first.")
+
+        result = self._concept_linker.link_with_context(
+            mention=mention,
+            left_context=left_context,
+            right_context=right_context,
+            top_k=top_k,
+            semantic_types=semantic_types,
+        )
+        return result.candidates
+
+    def link_from_document(
+        self,
+        text: str,
+        start: int,
+        end: int,
+        top_k: int = 5,
+        semantic_types: list[str] | None = None,
+    ) -> list[ConceptMatch]:
+        """
+        Link a mention using document context.
+
+        Extracts context window from the document automatically.
+
+        Args:
+            text: Full document text
+            start: Start offset of mention
+            end: End offset of mention
+            top_k: Number of candidates to return
+            semantic_types: Optional list of semantic types to filter by
+
+        Returns:
+            List of ConceptMatch candidates
+        """
+        if not self._concept_linker or not self._concept_linker.is_loaded:
+            raise RuntimeError("Concept linker not loaded. Call load() first.")
+
+        result = self._concept_linker.link_from_document(
+            text=text,
+            start=start,
+            end=end,
+            top_k=top_k,
+            semantic_types=semantic_types,
+        )
+        return result.candidates

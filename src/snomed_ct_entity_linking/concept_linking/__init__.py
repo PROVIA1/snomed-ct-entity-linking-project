@@ -1,15 +1,12 @@
 """
 Concept linking module.
 
-Links medical mentions to SNOMED-CT concepts using hybrid search
-(dense SapBERT embeddings + sparse BM25).
-
-See PRODUCTION_IMPLEMENTATION_REPORT.md for pipeline details.
+Links medical mentions to SNOMED-CT concepts using KRISSBERT
+dense embeddings with entity markers.
 """
 
-from snomed_ct_entity_linking.concept_linking.embedder import SapBERTEmbedder
+from snomed_ct_entity_linking.concept_linking.embedder import KRISSBERTEmbedder
 from snomed_ct_entity_linking.concept_linking.linker import ConceptLinkerService
-from snomed_ct_entity_linking.concept_linking.sparse_encoder import BM25SparseEncoder
 from snomed_ct_entity_linking.concept_linking.types import ConceptMatch, LinkingResult
 
 __all__ = [
@@ -17,7 +14,6 @@ __all__ = [
     "ConceptMatch",
     "LinkingResult",
     # Components
-    "SapBERTEmbedder",
-    "BM25SparseEncoder",
+    "KRISSBERTEmbedder",
     "ConceptLinkerService",
 ]

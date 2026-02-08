@@ -90,6 +90,16 @@ class MentionInput(BaseModel):
         max_length=500,
         description="The mention text to link",
     )
+    left_context: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Context before the mention (for context-aware linking)",
+    )
+    right_context: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Context after the mention (for context-aware linking)",
+    )
 
 
 class LinkRequest(BaseModel):
@@ -107,6 +117,10 @@ class LinkRequest(BaseModel):
         le=100,
         description="Number of candidate concepts per mention",
     )
+    semantic_types: list[str] | None = Field(
+        default=None,
+        description="Optional list of semantic types to filter by (e.g., ['finding', 'disorder'])",
+    )
 
     model_config = {
         "json_schema_extra": {
@@ -114,7 +128,18 @@ class LinkRequest(BaseModel):
                 {
                     "mentions": [{"text": "chest pain"}, {"text": "dyspnea"}],
                     "top_k": 5,
-                }
+                },
+                {
+                    "mentions": [
+                        {
+                            "text": "chest pain",
+                            "left_context": "patient presents with",
+                            "right_context": "and shortness of breath",
+                        }
+                    ],
+                    "top_k": 5,
+                    "semantic_types": ["finding", "disorder"],
+                },
             ]
         }
     }
@@ -212,6 +237,10 @@ class LinkBatchRequest(BaseModel):
         ge=1,
         le=100,
         description="Number of candidate concepts per mention",
+    )
+    semantic_types: list[str] | None = Field(
+        default=None,
+        description="Optional list of semantic types to filter by (e.g., ['finding', 'disorder'])",
     )
 
     model_config = {
