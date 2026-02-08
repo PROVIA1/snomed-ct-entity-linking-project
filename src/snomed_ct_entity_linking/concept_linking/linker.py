@@ -9,19 +9,15 @@ Uses dense vector search with:
 """
 
 import numpy as np
-import torch
-import torch.nn.functional as F
 from qdrant_client import QdrantClient
 from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
-from transformers import AutoModel, AutoTokenizer
 
+from snomed_ct_entity_linking.concept_linking.embedder import KRISSBERTEmbedder
 from snomed_ct_entity_linking.concept_linking.types import ConceptMatch, LinkingResult
 from snomed_ct_entity_linking.concept_linking.utils import (
-    add_entity_markers_to_tokenizer,
     build_query,
     extract_context_window,
     extract_sections,
-    get_device,
     get_filter_types_for_parent,
     get_parent_type,
     get_section_for_span,
@@ -42,11 +38,9 @@ class ConceptLinkerService:
 
     def __init__(
         self,
-        tokenizer=None,
-        model=None,
+        embedder: KRISSBERTEmbedder | None = None,
         qdrant_client: QdrantClient | None = None,
         collection_name: str | None = None,
-        device: torch.device | None = None,
         context_window: int | None = None,
         fetch_limit: int | None = None,
     ):
@@ -54,21 +48,17 @@ class ConceptLinkerService:
         Initialize the service.
 
         Args:
-            tokenizer: Pre-loaded tokenizer
-            model: Pre-loaded embedding model
+            embedder: Pre-loaded KRISSBERT embedder
             qdrant_client: Pre-configured Qdrant client
             collection_name: Name of the Qdrant collection (default from config)
-            device: Device for model inference
             context_window: Number of words on each side for context (default from config)
             fetch_limit: Number of candidates to fetch before deduplication (default from config)
         """
         config = get_config()
 
-        self._tokenizer = tokenizer
-        self._model = model
+        self._embedder = embedder
         self._qdrant_client = qdrant_client
         self._collection_name = collection_name or config.qdrant.collection
-        self._device = device or torch.device("cpu")
         self._context_window = context_window or config.search.context_window
         self._fetch_limit = fetch_limit or config.search.fetch_limit
 
@@ -110,18 +100,9 @@ class ConceptLinkerService:
         context_window = context_window or config.search.context_window
         fetch_limit = fetch_limit or config.search.fetch_limit
 
-        # Auto-select device
-        device_obj = get_device(device)
-
-        # Load tokenizer and model
-        tokenizer = AutoTokenizer.from_pretrained(model_name)
-        model = AutoModel.from_pretrained(model_name)
-
-        # Add entity markers as special tokens
-        add_entity_markers_to_tokenizer(tokenizer, model)
-
-        model.to(device_obj)
-        model.eval()
+        # Create and load embedder
+        embedder = KRISSBERTEmbedder(model_name=model_name, device=device)
+        embedder.load()
 
         # Connect to Qdrant
         qdrant_client = QdrantClient(
@@ -131,11 +112,9 @@ class ConceptLinkerService:
         )
 
         return cls(
-            tokenizer=tokenizer,
-            model=model,
+            embedder=embedder,
             qdrant_client=qdrant_client,
             collection_name=collection_name,
-            device=device_obj,
             context_window=context_window,
             fetch_limit=fetch_limit,
         )
@@ -149,51 +128,21 @@ class ConceptLinkerService:
         """Build KRISSBERT-style query with entity markers."""
         return build_query(mention, left_context, right_context)
 
-    @torch.inference_mode()
-    def _embed_texts(
-        self, texts: list[str], max_length: int | None = None, batch_size: int | None = None
-    ) -> np.ndarray:
+    def _embed_texts(self, texts: list[str], batch_size: int | None = None) -> np.ndarray:
         """
         Embed a list of texts using KRISSBERT.
 
         Args:
             texts: List of texts to embed (should have entity markers)
-            max_length: Maximum token length (default from config)
             batch_size: Batch size for inference (default from config)
 
         Returns:
             numpy array of shape (len(texts), embedding_dim)
         """
-        if self._model is None or self._tokenizer is None:
+        if self._embedder is None or not self._embedder.is_loaded:
             raise RuntimeError("Model not loaded. Call load() first.")
 
-        config = get_config()
-        max_length = max_length or config.search.max_length
-        batch_size = batch_size or config.processing.batch_size
-
-        all_embeddings = []
-
-        for i in range(0, len(texts), batch_size):
-            batch_texts = texts[i : i + batch_size]
-
-            inputs = self._tokenizer(
-                batch_texts,
-                padding=True,
-                truncation=True,
-                max_length=max_length,
-                return_tensors="pt",
-            )
-            inputs = {k: v.to(self._device) for k, v in inputs.items()}
-
-            outputs = self._model(**inputs)
-            # Use CLS token embedding
-            embeddings = outputs.last_hidden_state[:, 0, :]
-            # L2 normalize
-            embeddings = F.normalize(embeddings, p=2, dim=1)
-
-            all_embeddings.append(embeddings.cpu().numpy())
-
-        return np.concatenate(all_embeddings, axis=0).astype(np.float32)
+        return self._embedder.embed(texts, batch_size=batch_size)
 
     def link(
         self,
@@ -485,7 +434,11 @@ class ConceptLinkerService:
     @property
     def is_loaded(self) -> bool:
         """Check if the service is ready."""
-        return self._model is not None and self._qdrant_client is not None
+        return (
+            self._embedder is not None
+            and self._embedder.is_loaded
+            and self._qdrant_client is not None
+        )
 
     @property
     def context_window(self) -> int:

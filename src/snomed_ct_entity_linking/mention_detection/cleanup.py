@@ -11,10 +11,10 @@ Filters out false positives based on:
 - Trailing patterns (lab values, punctuation, connectors)
 """
 
-import json
 import re
 from pathlib import Path
 
+from snomed_ct_entity_linking.mention_detection.blacklist import load_blacklist
 from snomed_ct_entity_linking.mention_detection.types import CleanupResult, DetectedMention
 
 # Trailing patterns to trim from span boundaries (from research stage_1/preprocess.py)
@@ -97,14 +97,7 @@ class MentionCleanup:
         path = Path(path)
         if not path.exists():
             return
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-            if isinstance(data, list):
-                self.blacklist = {term.lower() for term in data}
-            elif isinstance(data, dict) and "blacklist" in data:
-                self.blacklist = {term.lower() for term in data["blacklist"]}
-            else:
-                raise ValueError(f"Unexpected blacklist format in {path}")
+        self.blacklist = load_blacklist(path)
 
     def cleanup(
         self,
