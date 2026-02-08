@@ -10,11 +10,15 @@ __pycache__/
 
 # data folders
 research/data/
-data/
 datasets/
 scratch/
 research/results/
 research/models/
+
+# data folder - keep structure, ignore contents
+data/*
+!data/.gitkeep
+!data/README.md
 # notebooks checkpoints
 .ipynb_checkpoints/
 research/results/finetuned/
