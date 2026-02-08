@@ -5,8 +5,6 @@ Orchestrates:
 1. Mention detection (GLiNER + Aho-Corasick ensemble)
 2. Post-processing (merge, cleanup, blacklist filter)
 3. Concept linking (KRISSBERT dense search with context)
-
-See PRODUCTION_IMPLEMENTATION_REPORT.md for pipeline details.
 """
 
 import time
@@ -15,6 +13,7 @@ from pathlib import Path
 
 from snomed_ct_entity_linking.concept_linking.linker import ConceptLinkerService
 from snomed_ct_entity_linking.concept_linking.types import ConceptMatch
+from snomed_ct_entity_linking.config import get_config
 from snomed_ct_entity_linking.mention_detection.cleanup import (
     DEFAULT_CLINICAL_STOPWORDS,
     MentionCleanup,
@@ -28,9 +27,6 @@ from snomed_ct_entity_linking.mention_detection.span_merger import (
     merge_spans,
 )
 from snomed_ct_entity_linking.mention_detection.types import DetectedMention
-
-# Default KRISSBERT model
-DEFAULT_MODEL = "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
 
 
 @dataclass
@@ -63,6 +59,7 @@ class EntityLinkingPipeline:
     End-to-end pipeline for SNOMED-CT entity linking.
 
     Combines mention detection, cleanup, and KRISSBERT concept linking.
+    All parameters default to values from config.yaml.
 
     Args:
         gliner_model_path: Path to GLiNER model directory
@@ -84,25 +81,36 @@ class EntityLinkingPipeline:
         entity_types_path: str | Path | None = None,
         surface_forms_path: str | Path | None = None,
         blacklist_path: str | Path | None = None,
-        qdrant_url: str = "http://localhost:6333",
-        qdrant_collection: str = "snomed_krissbert",
-        model_name: str = DEFAULT_MODEL,
-        use_gliner: bool = True,
-        use_dictionary: bool = True,
-        gliner_threshold: float = 0.5,
-        use_context: bool = True,
+        qdrant_url: str | None = None,
+        qdrant_collection: str | None = None,
+        model_name: str | None = None,
+        use_gliner: bool | None = None,
+        use_dictionary: bool | None = None,
+        gliner_threshold: float | None = None,
+        use_context: bool | None = None,
     ) -> None:
-        self.gliner_model_path = Path(gliner_model_path) if gliner_model_path else None
-        self.entity_types_path = Path(entity_types_path) if entity_types_path else None
-        self.surface_forms_path = Path(surface_forms_path) if surface_forms_path else None
-        self.blacklist_path = Path(blacklist_path) if blacklist_path else None
-        self.qdrant_url = qdrant_url
-        self.qdrant_collection = qdrant_collection
-        self.model_name = model_name
-        self.use_gliner = use_gliner
-        self.use_dictionary = use_dictionary
-        self.gliner_threshold = gliner_threshold
-        self.use_context = use_context
+        config = get_config()
+
+        # Apply config defaults
+        self.gliner_model_path = Path(gliner_model_path) if gliner_model_path else (
+            Path(config.models.gliner_path) if config.models.gliner_path else None
+        )
+        self.entity_types_path = Path(entity_types_path) if entity_types_path else (
+            Path(config.models.entity_types_path) if config.models.entity_types_path else None
+        )
+        self.surface_forms_path = Path(surface_forms_path) if surface_forms_path else (
+            Path(config.pipeline.surface_forms_path) if config.pipeline.surface_forms_path else None
+        )
+        self.blacklist_path = Path(blacklist_path) if blacklist_path else (
+            Path(config.pipeline.blacklist_path) if config.pipeline.blacklist_path else None
+        )
+        self.qdrant_url = qdrant_url or config.qdrant.url
+        self.qdrant_collection = qdrant_collection or config.qdrant.collection
+        self.model_name = model_name or config.models.krissbert
+        self.use_gliner = use_gliner if use_gliner is not None else config.pipeline.use_gliner
+        self.use_dictionary = use_dictionary if use_dictionary is not None else config.pipeline.use_dictionary
+        self.gliner_threshold = gliner_threshold if gliner_threshold is not None else config.gliner.threshold
+        self.use_context = use_context if use_context is not None else config.pipeline.use_context
 
         # Components (lazy loaded)
         self._gliner_detector: GLiNERDetector | None = None
@@ -112,8 +120,8 @@ class EntityLinkingPipeline:
 
     def load(self) -> None:
         """Load all pipeline components."""
-        # Load GLiNER detector
-        if self.use_gliner and self.gliner_model_path:
+        # Load GLiNER detector (skip if model doesn't exist)
+        if self.use_gliner and self.gliner_model_path and self.gliner_model_path.exists():
             self._gliner_detector = GLiNERDetector(
                 model_path=self.gliner_model_path,
                 entity_types_path=self.entity_types_path,
@@ -121,8 +129,8 @@ class EntityLinkingPipeline:
             )
             self._gliner_detector.load()
 
-        # Load dictionary spotter
-        if self.use_dictionary and self.surface_forms_path:
+        # Load dictionary spotter (skip if file doesn't exist)
+        if self.use_dictionary and self.surface_forms_path and self.surface_forms_path.exists():
             self._dictionary_spotter = DictionarySpotter(
                 surface_forms=self.surface_forms_path,
                 case_sensitive=False,
@@ -159,7 +167,7 @@ class EntityLinkingPipeline:
         self,
         text: str,
         note_id: str | None = None,
-        top_k: int = 5,
+        top_k: int | None = None,
         use_context: bool | None = None,
     ) -> ExtractionResult:
         """
@@ -168,13 +176,16 @@ class EntityLinkingPipeline:
         Args:
             text: Clinical text to process
             note_id: Optional document identifier
-            top_k: Number of concept candidates to return
+            top_k: Number of concept candidates to return (default from config)
             use_context: Whether to use context window (overrides instance setting)
 
         Returns:
             ExtractionResult with linked entities
         """
         start_time = time.perf_counter()
+
+        config = get_config()
+        top_k = top_k or config.search.top_k
 
         # Use instance setting if not overridden
         use_context = use_context if use_context is not None else self.use_context
@@ -293,7 +304,7 @@ class EntityLinkingPipeline:
         self,
         texts: list[str],
         note_ids: list[str] | None = None,
-        top_k: int = 5,
+        top_k: int | None = None,
         use_context: bool | None = None,
     ) -> list[ExtractionResult]:
         """
@@ -348,7 +359,7 @@ class EntityLinkingPipeline:
     def link_mentions(
         self,
         mentions: list[str],
-        top_k: int = 5,
+        top_k: int | None = None,
         semantic_types: list[str] | None = None,
     ) -> list[list[ConceptMatch]]:
         """
@@ -356,7 +367,7 @@ class EntityLinkingPipeline:
 
         Args:
             mentions: List of mention texts
-            top_k: Number of candidates per mention
+            top_k: Number of candidates per mention (default from config)
             semantic_types: Optional list of semantic types to filter by
 
         Returns:
@@ -378,7 +389,7 @@ class EntityLinkingPipeline:
         mention: str,
         left_context: str = "",
         right_context: str = "",
-        top_k: int = 5,
+        top_k: int | None = None,
         semantic_types: list[str] | None = None,
     ) -> list[ConceptMatch]:
         """
@@ -388,7 +399,7 @@ class EntityLinkingPipeline:
             mention: Mention text to link
             left_context: Context before the mention
             right_context: Context after the mention
-            top_k: Number of candidates to return
+            top_k: Number of candidates to return (default from config)
             semantic_types: Optional list of semantic types to filter by
 
         Returns:
@@ -411,7 +422,7 @@ class EntityLinkingPipeline:
         text: str,
         start: int,
         end: int,
-        top_k: int = 5,
+        top_k: int | None = None,
         semantic_types: list[str] | None = None,
     ) -> list[ConceptMatch]:
         """
@@ -423,7 +434,7 @@ class EntityLinkingPipeline:
             text: Full document text
             start: Start offset of mention
             end: End offset of mention
-            top_k: Number of candidates to return
+            top_k: Number of candidates to return (default from config)
             semantic_types: Optional list of semantic types to filter by
 
         Returns:

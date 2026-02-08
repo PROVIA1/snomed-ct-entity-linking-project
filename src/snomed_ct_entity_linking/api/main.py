@@ -38,10 +38,9 @@ async def lifespan(app: FastAPI):
                 entity_types_path=settings.entity_types_path,
                 surface_forms_path=settings.surface_forms_path,
                 blacklist_path=settings.blacklist_path,
-                bm25_encoder_path=settings.bm25_encoder_path,
                 qdrant_url=settings.qdrant_url,
                 qdrant_collection=settings.qdrant_collection,
-                sapbert_model=settings.sapbert_model,
+                model_name=settings.krissbert_model,
                 use_gliner=settings.enable_gliner,
                 use_dictionary=settings.enable_dictionary,
                 gliner_threshold=settings.gliner_threshold,
@@ -61,8 +60,7 @@ async def lifespan(app: FastAPI):
             from snomed_ct_entity_linking import ConceptLinkerService
 
             app.state.concept_linker = ConceptLinkerService.load(
-                sapbert_model=settings.sapbert_model,
-                bm25_encoder_path=settings.bm25_encoder_path,
+                model_name=settings.krissbert_model,
                 qdrant_url=settings.qdrant_url,
                 collection_name=settings.qdrant_collection,
             )

@@ -4,6 +4,7 @@ SNOMED-CT Entity Linking Library.
 Core library for detecting medical mentions in clinical text and linking them to SNOMED-CT concepts.
 
 Uses KRISSBERT embeddings with entity markers for concept linking.
+Configuration is loaded from config.yaml (see config module).
 """
 
 from snomed_ct_entity_linking.concept_linking import (
@@ -12,6 +13,7 @@ from snomed_ct_entity_linking.concept_linking import (
     KRISSBERTEmbedder,
     LinkingResult,
 )
+from snomed_ct_entity_linking.config import Config, get_config, load_config, set_config
 from snomed_ct_entity_linking.mention_detection import (
     CleanupResult,
     DetectedMention,
@@ -31,6 +33,11 @@ __version__ = "0.1.0"
 __all__ = [
     # Version
     "__version__",
+    # Config
+    "Config",
+    "get_config",
+    "load_config",
+    "set_config",
     # Pipeline
     "EntityLinkingPipeline",
     "ExtractionResult",

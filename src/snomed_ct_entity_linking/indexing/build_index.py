@@ -14,6 +14,7 @@ Indexes terms from:
 import argparse
 import hashlib
 import json
+import logging
 import re
 import time
 import uuid
@@ -32,19 +33,18 @@ from qdrant_client.models import (
 )
 from transformers import AutoModel, AutoTokenizer
 
-# Entity markers
-ENT_START = "<ENT>"
-ENT_END = "</ENT>"
+from snomed_ct_entity_linking.concept_linking.utils import (
+    ENT_START,
+    ENT_END,
+    add_entity_markers_to_tokenizer,
+    build_query,
+    extract_context_window,
+    get_device,
+    wrap_with_markers,
+)
+from snomed_ct_entity_linking.config import get_config
 
-# KRISSBERT model
-DEFAULT_MODEL = "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
-
-# Default batch size for embedding
-DEFAULT_BATCH_SIZE = 256
-DEFAULT_MAX_LEN = 128
-
-# Default context window for training mentions
-DEFAULT_CONTEXT_WINDOW = 10
+logger = logging.getLogger(__name__)
 
 # Section headers for MIMIC notes
 SECTION_HEADINGS = [
@@ -82,49 +82,6 @@ NOISY_SECTIONS = {
     "Discharge Medications:",
     "Followup Instructions:",
 }
-
-
-def wrap_with_markers(term: str) -> str:
-    """Wrap a term with KRISSBERT entity markers."""
-    return f"{ENT_START} {term} {ENT_END}"
-
-
-def build_krissbert_text(
-    mention: str,
-    left_context: str = "",
-    right_context: str = "",
-) -> str:
-    """Build KRISSBERT-style text with entity markers and context."""
-    parts = []
-    if left_context:
-        parts.append(left_context)
-    parts.append(f"{ENT_START} {mention} {ENT_END}")
-    if right_context:
-        parts.append(right_context)
-    return " ".join(parts)
-
-
-def extract_context_window(
-    text: str,
-    start: int,
-    end: int,
-    window_words: int = 10,
-) -> tuple[str, str, str]:
-    """Extract context window around a mention."""
-    if not text or start < 0 or end > len(text):
-        return "", "", ""
-
-    mention = text[start:end]
-
-    left_text = text[:start]
-    left_words = left_text.split()
-    left_context = " ".join(left_words[-window_words:]) if left_words else ""
-
-    right_text = text[end:]
-    right_words = right_text.split()
-    right_context = " ".join(right_words[:window_words]) if right_words else ""
-
-    return left_context, mention, right_context
 
 
 def stable_hash64_id(key: str) -> int:
@@ -205,7 +162,7 @@ def clean_mention(text: str) -> str | None:
 def load_training_mentions(
     annotations_path: Path,
     notes_path: Path,
-    context_window: int = DEFAULT_CONTEXT_WINDOW,
+    context_window: int | None = None,
 ) -> pd.DataFrame:
     """
     Load training annotations and extract surface forms with context.
@@ -218,6 +175,9 @@ def load_training_mentions(
     Returns:
         DataFrame with columns: concept_id, term, index_text, source, section
     """
+    if context_window is None:
+        context_window = get_config().search.context_window
+
     print(f"Loading training annotations from {annotations_path}")
     ann = pd.read_csv(annotations_path, dtype={"note_id": str, "concept_id": str})
     notes = pd.read_csv(notes_path, dtype={"note_id": str, "text": str})
@@ -275,7 +235,7 @@ def load_training_mentions(
 
             # Extract context and build index text
             left_ctx, _, right_ctx = extract_context_window(txt, s, e, context_window)
-            index_text = build_krissbert_text(mention_clean, left_ctx, right_ctx)
+            index_text = build_query(mention_clean, left_ctx, right_ctx)
 
             results.append(
                 {
@@ -287,7 +247,8 @@ def load_training_mentions(
                 }
             )
 
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Skipping annotation: {e}")
             continue
 
     out = pd.DataFrame(results)
@@ -298,17 +259,6 @@ def load_training_mentions(
     return out
 
 
-def add_entity_markers_to_tokenizer(tokenizer) -> bool:
-    """Add <ENT> and </ENT> special tokens if not present."""
-    special_tokens = [ENT_START, ENT_END]
-    existing = set(tokenizer.get_vocab().keys())
-    to_add = [t for t in special_tokens if t not in existing]
-
-    if to_add:
-        tokenizer.add_special_tokens({"additional_special_tokens": to_add})
-        print(f"Added special tokens: {to_add}")
-        return True
-    return False
 
 
 @torch.inference_mode()
@@ -361,8 +311,9 @@ def ensure_collection(
                 field_name=field,
                 field_schema=PayloadSchemaType.KEYWORD,
             )
-        except Exception:
-            pass
+        except Exception as e:
+            # Index may already exist
+            logger.debug(f"Could not create index for {field}: {e}")
 
 
 def upsert_batch(
@@ -413,34 +364,47 @@ def upsert_batch(
 def build_index(
     terms_path: str | Path,
     output_dir: str | Path,
-    qdrant_url: str = "http://localhost:6333",
+    qdrant_url: str | None = None,
     qdrant_api_key: str | None = None,
-    collection_name: str = "snomed_krissbert",
-    model_name: str = DEFAULT_MODEL,
+    collection_name: str | None = None,
+    model_name: str | None = None,
     annotations_path: str | Path | None = None,
     notes_path: str | Path | None = None,
-    batch_size: int = DEFAULT_BATCH_SIZE,
-    max_len: int = DEFAULT_MAX_LEN,
-    context_window: int = DEFAULT_CONTEXT_WINDOW,
+    batch_size: int | None = None,
+    max_len: int | None = None,
+    context_window: int | None = None,
     device: str | None = None,
 ) -> None:
     """
     Build Qdrant dense index from SNOMED terms using KRISSBERT.
 
+    All parameters default to values from config.yaml.
+
     Args:
         terms_path: Path to terms.parquet (from extract_terms)
         output_dir: Directory for output files (metadata)
         qdrant_url: Qdrant server URL
-        qdrant_api_key: Optional Qdrant API key
+        qdrant_api_key: Qdrant API key
         collection_name: Name of Qdrant collection
         model_name: HuggingFace model ID for KRISSBERT
-        annotations_path: Optional path to training annotations CSV
-        notes_path: Optional path to training notes CSV
+        annotations_path: Path to training annotations CSV
+        notes_path: Path to training notes CSV
         batch_size: Batch size for embedding
         max_len: Maximum token length
         context_window: Context window size for training mentions
         device: Device for inference (cuda, mps, cpu, or None for auto)
     """
+    config = get_config()
+
+    # Apply config defaults
+    qdrant_url = qdrant_url or config.qdrant.url
+    qdrant_api_key = qdrant_api_key or config.qdrant.api_key
+    collection_name = collection_name or config.qdrant.collection
+    model_name = model_name or config.models.krissbert
+    batch_size = batch_size or config.processing.batch_size
+    max_len = max_len or config.search.max_length
+    context_window = context_window or config.search.context_window
+
     terms_path = Path(terms_path)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -450,13 +414,8 @@ def build_index(
     print(f"Collection: {collection_name}")
 
     # Auto-select device
-    if device is None:
-        if torch.cuda.is_available():
-            device = "cuda"
-        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            device = "mps"
-        else:
-            device = "cpu"
+    device_obj = get_device(device)
+    device = str(device_obj)
     print(f"Device: {device}")
 
     # Load SNOMED terms
@@ -523,9 +482,8 @@ def build_index(
     model = AutoModel.from_pretrained(model_name).to(device).eval()
 
     # Add entity markers to tokenizer
-    if add_entity_markers_to_tokenizer(tokenizer):
-        model.resize_token_embeddings(len(tokenizer))
-        print(f"Resized embeddings to {len(tokenizer)}")
+    if add_entity_markers_to_tokenizer(tokenizer, model):
+        print(f"Added entity markers, resized embeddings to {len(tokenizer)}")
 
     # Probe vector size
     probe_vec = encode_batch(tokenizer, model, [all_df["index_text"].iloc[0]], device, max_len)
@@ -567,16 +525,20 @@ def build_index(
 
 def main() -> None:
     """CLI entry point."""
+    config = get_config()
+
     parser = argparse.ArgumentParser(
         description="Build Qdrant KRISSBERT index for SNOMED-CT concept linking",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  build-index --terms data/terms.parquet --output-dir data/index --qdrant-url http://localhost:6333
+  build-index --terms data/terms.parquet --output-dir data/index
 
   build-index --terms terms.parquet --output-dir index \\
     --annotations train_ann.csv --notes train_notes.csv \\
     --collection snomed_krissbert_v1
+
+All options default to values from config.yaml.
 """,
     )
     parser.add_argument(
@@ -591,22 +553,23 @@ Examples:
     )
     parser.add_argument(
         "--qdrant-url",
-        default="http://localhost:6333",
-        help="Qdrant server URL (default: http://localhost:6333)",
+        default=config.qdrant.url,
+        help=f"Qdrant server URL (default: {config.qdrant.url})",
     )
     parser.add_argument(
         "--qdrant-api-key",
+        default=config.qdrant.api_key,
         help="Qdrant API key (optional)",
     )
     parser.add_argument(
         "--collection",
-        default="snomed_krissbert",
-        help="Qdrant collection name (default: snomed_krissbert)",
+        default=config.qdrant.collection,
+        help=f"Qdrant collection name (default: {config.qdrant.collection})",
     )
     parser.add_argument(
         "--model",
-        default=DEFAULT_MODEL,
-        help=f"KRISSBERT model name or path (default: {DEFAULT_MODEL})",
+        default=config.models.krissbert,
+        help=f"KRISSBERT model name or path (default: {config.models.krissbert})",
     )
     parser.add_argument(
         "--annotations",
@@ -619,17 +582,18 @@ Examples:
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=DEFAULT_BATCH_SIZE,
-        help=f"Batch size for embedding (default: {DEFAULT_BATCH_SIZE})",
+        default=config.processing.batch_size,
+        help=f"Batch size for embedding (default: {config.processing.batch_size})",
     )
     parser.add_argument(
         "--context-window",
         type=int,
-        default=DEFAULT_CONTEXT_WINDOW,
-        help=f"Context window for training mentions (default: {DEFAULT_CONTEXT_WINDOW})",
+        default=config.search.context_window,
+        help=f"Context window for training mentions (default: {config.search.context_window})",
     )
     parser.add_argument(
         "--device",
+        default=config.processing.device,
         choices=["cuda", "mps", "cpu"],
         help="Device for inference (default: auto-detect)",
     )

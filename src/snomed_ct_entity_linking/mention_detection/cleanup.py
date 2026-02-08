@@ -75,8 +75,10 @@ class MentionCleanup:
             self.load_blacklist(blacklist_path)
 
     def load_blacklist(self, path: Path) -> None:
-        """Load blacklist terms from JSON file."""
+        """Load blacklist terms from JSON file. Silently skips if file doesn't exist."""
         path = Path(path)
+        if not path.exists():
+            return
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
             if isinstance(data, list):
@@ -266,33 +268,6 @@ class MentionCleanup:
             return True
         # Pattern: compound abbreviation like HCT-Hct-35
         return bool(re.fullmatch(r"[a-z]{1,6}-[a-z]{1,6}-\d+\.?\d*", t))
-
-    def _refine_span_boundaries(self, text: str, start: int, end: int) -> tuple[int, int, bool]:
-        """
-        Refine span boundaries by trimming lab suffixes and trailing punctuation.
-
-        Returns:
-            (new_start, new_end, was_refined)
-        """
-        original_start, original_end = start, end
-        span_text = text[start:end]
-
-        # Trim trailing lab value suffix (e.g., "-139")
-        lab_suffix = re.search(r"-\d+\.?\d*$", span_text)
-        if lab_suffix:
-            end = start + lab_suffix.start()
-            span_text = text[start:end]
-
-        # Trim trailing punctuation
-        while end > start and text[end - 1] in ".,;:!?)]}>'\"":
-            end -= 1
-
-        # Trim leading punctuation
-        while start < end and text[start] in "([{<'\"":
-            start += 1
-
-        was_refined = (start != original_start) or (end != original_end)
-        return start, end, was_refined
 
 
 # Default English stopwords relevant to clinical text

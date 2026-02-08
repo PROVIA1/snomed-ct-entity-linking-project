@@ -2,9 +2,12 @@
 SNOMED-CT graph service for concept lookups and hierarchy navigation.
 """
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from snomed_graph.snomed_graph import SnomedGraph
@@ -114,7 +117,8 @@ class SnomedService:
                 parent_ids=self.get_parents(concept_id),
                 child_ids=self.get_children(concept_id),
             )
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Error getting concept {concept_id}: {e}")
             return None
 
     def get_parents(self, concept_id: str) -> list[str]:
@@ -131,7 +135,8 @@ class SnomedService:
             return []
         try:
             return list(self._graph.get_parents(concept_id))
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Error getting parents for {concept_id}: {e}")
             return []
 
     def get_children(self, concept_id: str) -> list[str]:
@@ -148,7 +153,8 @@ class SnomedService:
             return []
         try:
             return list(self._graph.get_children(concept_id))
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Error getting children for {concept_id}: {e}")
             return []
 
     def get_ancestors(self, concept_id: str, _max_depth: int | None = None) -> list[str]:
@@ -168,7 +174,8 @@ class SnomedService:
             ancestors = list(self._graph.get_ancestors(concept_id))
             # Note: _max_depth filtering would need to be implemented if needed
             return ancestors
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Error getting ancestors for {concept_id}: {e}")
             return []
 
     def get_descendants(self, concept_id: str, _max_depth: int | None = None) -> list[str]:
@@ -188,7 +195,8 @@ class SnomedService:
             descendants = list(self._graph.get_descendants(concept_id))
             # Note: _max_depth filtering would need to be implemented if needed
             return descendants
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Error getting descendants for {concept_id}: {e}")
             return []
 
     @property

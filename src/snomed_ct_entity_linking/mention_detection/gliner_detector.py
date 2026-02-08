@@ -8,12 +8,8 @@ Handles chunking for long documents.
 import json
 from pathlib import Path
 
+from snomed_ct_entity_linking.config import get_config
 from snomed_ct_entity_linking.mention_detection.types import DetectedMention
-
-# Chunking configuration
-DEFAULT_MAX_CHARS = 8000
-DEFAULT_OVERLAP = 800
-DEFAULT_THRESHOLD = 0.5
 
 # Punctuation to trim from spans
 TRAIL_PUNCT = set(".,;:!?)]}>\"'")
@@ -58,6 +54,8 @@ class GLiNERDetector:
     """
     GLiNER-based mention detector.
 
+    All parameters default to values from config.yaml.
+
     Args:
         model_path: Path to fine-tuned GLiNER model directory
         entity_types_path: Path to entity_types.json
@@ -68,25 +66,43 @@ class GLiNERDetector:
 
     def __init__(
         self,
-        model_path: str | Path,
+        model_path: str | Path | None = None,
         entity_types_path: str | Path | None = None,
-        threshold: float = DEFAULT_THRESHOLD,
-        max_chars: int = DEFAULT_MAX_CHARS,
-        overlap: int = DEFAULT_OVERLAP,
+        threshold: float | None = None,
+        max_chars: int | None = None,
+        overlap: int | None = None,
     ) -> None:
-        self.model_path = Path(model_path)
-        self.entity_types_path = (
-            Path(entity_types_path) if entity_types_path else self.model_path / "entity_types.json"
-        )
-        self.threshold = threshold
-        self.max_chars = max_chars
-        self.overlap = overlap
+        config = get_config()
+
+        # Apply config defaults
+        if model_path:
+            self.model_path = Path(model_path)
+        elif config.models.gliner_path:
+            self.model_path = Path(config.models.gliner_path)
+        else:
+            self.model_path = None
+
+        if entity_types_path:
+            self.entity_types_path = Path(entity_types_path)
+        elif config.models.entity_types_path:
+            self.entity_types_path = Path(config.models.entity_types_path)
+        elif self.model_path:
+            self.entity_types_path = self.model_path / "entity_types.json"
+        else:
+            self.entity_types_path = None
+
+        self.threshold = threshold if threshold is not None else config.gliner.threshold
+        self.max_chars = max_chars if max_chars is not None else config.gliner.max_chars
+        self.overlap = overlap if overlap is not None else config.gliner.overlap
 
         self._model = None
         self._entity_types: list[str] = []
 
     def load(self) -> None:
         """Load the GLiNER model and entity types."""
+        if self.model_path is None:
+            raise ValueError("No model path configured. Set models.gliner_path in config.yaml")
+
         try:
             from gliner import GLiNER
         except ImportError as e:
@@ -97,8 +113,11 @@ class GLiNERDetector:
         self._model.eval()
 
         # Load entity types
-        with open(self.entity_types_path, encoding="utf-8") as f:
-            self._entity_types = json.load(f)
+        if self.entity_types_path and self.entity_types_path.exists():
+            with open(self.entity_types_path, encoding="utf-8") as f:
+                self._entity_types = json.load(f)
+        else:
+            raise FileNotFoundError(f"Entity types file not found: {self.entity_types_path}")
 
     @property
     def is_loaded(self) -> bool:

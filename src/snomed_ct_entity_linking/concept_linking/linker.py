@@ -16,114 +16,17 @@ from qdrant_client.models import FieldCondition, Filter, MatchAny
 from transformers import AutoModel, AutoTokenizer
 
 from snomed_ct_entity_linking.concept_linking.types import ConceptMatch, LinkingResult
-
-# Entity markers
-ENT_START = "<ENT>"
-ENT_END = "</ENT>"
-
-# KRISSBERT model
-DEFAULT_MODEL = "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
-
-# Search parameters
-DEFAULT_CONTEXT_WINDOW = 10  # words on each side
-DEFAULT_FETCH_LIMIT = 5000  # fetch many candidates, then dedupe
-DEFAULT_TOP_K = 5
-
-# Type mapping for semantic filtering
-TYPE_TO_PARENT = {
-    "procedure": "procedure",
-    "regime/therapy": "procedure",
-    "Procedure": "procedure",
-    "Regime/therapy": "procedure",
-    "body structure": "body structure",
-    "morphologic abnormality": "body structure",
-    "cell structure": "body structure",
-    "Body structure": "body structure",
-    "Morphologic abnormality": "body structure",
-    "Cell structure": "body structure",
-    "finding": "finding",
-    "disorder": "finding",
-    "clinical finding": "finding",
-    "Finding": "finding",
-    "Disorder": "finding",
-    "Clinical finding": "finding",
-}
-
-VALID_PARENT_TYPES = {"procedure", "body structure", "finding"}
-
-
-def get_parent_type(type_str: str | None) -> str | None:
-    """Map a semantic type string to its parent category."""
-    if type_str is None:
-        return None
-    if isinstance(type_str, float):
-        return None
-    type_str = str(type_str).strip()
-    if not type_str or type_str.lower() in {"nan", "none", "null", ""}:
-        return None
-
-    # Direct lookup
-    parent = TYPE_TO_PARENT.get(type_str)
-    if parent:
-        return parent
-
-    # Case-insensitive lookup
-    parent = TYPE_TO_PARENT.get(type_str.lower())
-    if parent:
-        return parent
-
-    # Partial match
-    type_lower = type_str.lower()
-    for key, value in TYPE_TO_PARENT.items():
-        if key.lower() in type_lower or type_lower in key.lower():
-            return value
-
-    return None
-
-
-def get_filter_types_for_parent(parent_type: str) -> list[str] | None:
-    """Get the list of semantic_tag values to filter on for a parent type."""
-    if parent_type == "procedure":
-        return ["procedure", "regime/therapy"]
-    elif parent_type == "body structure":
-        return ["body structure", "morphologic abnormality", "cell structure"]
-    elif parent_type == "finding":
-        return ["finding", "disorder"]
-    return None
-
-
-def extract_context_window(
-    text: str,
-    start: int,
-    end: int,
-    window_words: int = 10,
-) -> tuple[str, str, str]:
-    """
-    Extract context window around a mention.
-
-    Args:
-        text: Full document text
-        start: Start offset of mention
-        end: End offset of mention
-        window_words: Number of words on each side
-
-    Returns:
-        (left_context, mention, right_context)
-    """
-    if not text or start < 0 or end > len(text):
-        return "", "", ""
-
-    mention = text[start:end]
-
-    left_text = text[:start]
-    left_words = left_text.split()
-    left_context = " ".join(left_words[-window_words:]) if left_words else ""
-
-    right_text = text[end:]
-    right_words = right_text.split()
-    right_context = " ".join(right_words[:window_words]) if right_words else ""
-
-    return left_context, mention, right_context
+from snomed_ct_entity_linking.concept_linking.utils import (
+    ENT_START,
+    ENT_END,
+    add_entity_markers_to_tokenizer,
+    build_query,
+    extract_context_window,
+    get_device,
+    get_filter_types_for_parent,
+    get_parent_type,
+)
+from snomed_ct_entity_linking.config import get_config
 
 
 class ConceptLinkerService:
@@ -141,10 +44,10 @@ class ConceptLinkerService:
         tokenizer=None,
         model=None,
         qdrant_client: QdrantClient | None = None,
-        collection_name: str = "snomed_krissbert",
+        collection_name: str | None = None,
         device: torch.device | None = None,
-        context_window: int = DEFAULT_CONTEXT_WINDOW,
-        fetch_limit: int = DEFAULT_FETCH_LIMIT,
+        context_window: int | None = None,
+        fetch_limit: int | None = None,
     ):
         """
         Initialize the service.
@@ -153,37 +56,41 @@ class ConceptLinkerService:
             tokenizer: Pre-loaded tokenizer
             model: Pre-loaded embedding model
             qdrant_client: Pre-configured Qdrant client
-            collection_name: Name of the Qdrant collection
+            collection_name: Name of the Qdrant collection (default from config)
             device: Device for model inference
-            context_window: Number of words on each side for context
-            fetch_limit: Number of candidates to fetch before deduplication
+            context_window: Number of words on each side for context (default from config)
+            fetch_limit: Number of candidates to fetch before deduplication (default from config)
         """
+        config = get_config()
+
         self._tokenizer = tokenizer
         self._model = model
         self._qdrant_client = qdrant_client
-        self._collection_name = collection_name
+        self._collection_name = collection_name or config.qdrant.collection
         self._device = device or torch.device("cpu")
-        self._context_window = context_window
-        self._fetch_limit = fetch_limit
+        self._context_window = context_window or config.search.context_window
+        self._fetch_limit = fetch_limit or config.search.fetch_limit
 
     @classmethod
     def load(
         cls,
-        model_name: str = DEFAULT_MODEL,
-        qdrant_url: str = "http://localhost:6333",
+        model_name: str | None = None,
+        qdrant_url: str | None = None,
         qdrant_api_key: str | None = None,
-        collection_name: str = "snomed_krissbert",
+        collection_name: str | None = None,
         device: str | None = None,
-        context_window: int = DEFAULT_CONTEXT_WINDOW,
-        fetch_limit: int = DEFAULT_FETCH_LIMIT,
+        context_window: int | None = None,
+        fetch_limit: int | None = None,
     ) -> "ConceptLinkerService":
         """
         Load the KRISSBERT model and connect to Qdrant.
 
+        All parameters default to values from config.yaml.
+
         Args:
             model_name: HuggingFace model ID for KRISSBERT
             qdrant_url: Qdrant server URL
-            qdrant_api_key: Optional Qdrant API key
+            qdrant_api_key: Qdrant API key
             collection_name: Name of the Qdrant collection
             device: Device to run on ('cuda', 'mps', 'cpu', or None for auto)
             context_window: Number of words on each side for context
@@ -192,34 +99,35 @@ class ConceptLinkerService:
         Returns:
             Initialized ConceptLinkerService
         """
+        config = get_config()
+
+        # Apply config defaults
+        model_name = model_name or config.models.krissbert
+        qdrant_url = qdrant_url or config.qdrant.url
+        qdrant_api_key = qdrant_api_key or config.qdrant.api_key
+        collection_name = collection_name or config.qdrant.collection
+        context_window = context_window or config.search.context_window
+        fetch_limit = fetch_limit or config.search.fetch_limit
+
         # Auto-select device
-        if device is None:
-            if torch.cuda.is_available():
-                device = "cuda"
-            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                device = "mps"
-            else:
-                device = "cpu"
-        device_obj = torch.device(device)
+        device_obj = get_device(device)
 
         # Load tokenizer and model
         tokenizer = AutoTokenizer.from_pretrained(model_name)
         model = AutoModel.from_pretrained(model_name)
 
         # Add entity markers as special tokens
-        special_tokens = [ENT_START, ENT_END]
-        existing_tokens = set(tokenizer.get_vocab().keys())
-        tokens_to_add = [t for t in special_tokens if t not in existing_tokens]
-
-        if tokens_to_add:
-            tokenizer.add_special_tokens({"additional_special_tokens": tokens_to_add})
-            model.resize_token_embeddings(len(tokenizer))
+        add_entity_markers_to_tokenizer(tokenizer, model)
 
         model.to(device_obj)
         model.eval()
 
         # Connect to Qdrant
-        qdrant_client = QdrantClient(url=qdrant_url, api_key=qdrant_api_key, timeout=180)
+        qdrant_client = QdrantClient(
+            url=qdrant_url,
+            api_key=qdrant_api_key,
+            timeout=config.qdrant.timeout,
+        )
 
         return cls(
             tokenizer=tokenizer,
@@ -238,31 +146,29 @@ class ConceptLinkerService:
         right_context: str = "",
     ) -> str:
         """Build KRISSBERT-style query with entity markers."""
-        parts = []
-        if left_context:
-            parts.append(left_context)
-        parts.append(f"{ENT_START} {mention} {ENT_END}")
-        if right_context:
-            parts.append(right_context)
-        return " ".join(parts)
+        return build_query(mention, left_context, right_context)
 
     @torch.inference_mode()
     def _embed_texts(
-        self, texts: list[str], max_length: int = 128, batch_size: int = 32
+        self, texts: list[str], max_length: int | None = None, batch_size: int | None = None
     ) -> np.ndarray:
         """
         Embed a list of texts using KRISSBERT.
 
         Args:
             texts: List of texts to embed (should have entity markers)
-            max_length: Maximum token length
-            batch_size: Batch size for inference
+            max_length: Maximum token length (default from config)
+            batch_size: Batch size for inference (default from config)
 
         Returns:
             numpy array of shape (len(texts), embedding_dim)
         """
         if self._model is None or self._tokenizer is None:
             raise RuntimeError("Model not loaded. Call load() first.")
+
+        config = get_config()
+        max_length = max_length or config.search.max_length
+        batch_size = batch_size or config.processing.batch_size
 
         all_embeddings = []
 
@@ -291,7 +197,7 @@ class ConceptLinkerService:
     def link(
         self,
         mention: str,
-        top_k: int = DEFAULT_TOP_K,
+        top_k: int | None = None,
         semantic_types: list[str] | None = None,
     ) -> LinkingResult:
         """
@@ -299,7 +205,7 @@ class ConceptLinkerService:
 
         Args:
             mention: Mention text to link
-            top_k: Number of candidates to return
+            top_k: Number of candidates to return (default from config)
             semantic_types: Optional list of semantic types to filter by
 
         Returns:
@@ -317,7 +223,7 @@ class ConceptLinkerService:
         mention: str,
         left_context: str = "",
         right_context: str = "",
-        top_k: int = DEFAULT_TOP_K,
+        top_k: int | None = None,
         semantic_types: list[str] | None = None,
     ) -> LinkingResult:
         """
@@ -327,12 +233,14 @@ class ConceptLinkerService:
             mention: Mention text to link
             left_context: Context before the mention
             right_context: Context after the mention
-            top_k: Number of candidates to return
+            top_k: Number of candidates to return (default from config)
             semantic_types: Optional list of semantic types to filter by
 
         Returns:
             LinkingResult with ranked candidates
         """
+        top_k = top_k or get_config().search.top_k
+
         query = self._build_query(mention, left_context, right_context)
         embedding = self._embed_texts([query])[0]
 
@@ -349,7 +257,7 @@ class ConceptLinkerService:
         text: str,
         start: int,
         end: int,
-        top_k: int = DEFAULT_TOP_K,
+        top_k: int | None = None,
         semantic_types: list[str] | None = None,
     ) -> LinkingResult:
         """
@@ -361,7 +269,7 @@ class ConceptLinkerService:
             text: Full document text
             start: Start offset of mention
             end: End offset of mention
-            top_k: Number of candidates to return
+            top_k: Number of candidates to return (default from config)
             semantic_types: Optional list of semantic types to filter by
 
         Returns:
@@ -381,7 +289,7 @@ class ConceptLinkerService:
     def link_batch(
         self,
         mentions: list[str],
-        top_k: int = DEFAULT_TOP_K,
+        top_k: int | None = None,
         semantic_types: list[str] | None = None,
     ) -> list[LinkingResult]:
         """
@@ -389,7 +297,7 @@ class ConceptLinkerService:
 
         Args:
             mentions: List of mention texts to link
-            top_k: Number of candidates to return per mention
+            top_k: Number of candidates to return per mention (default from config)
             semantic_types: Optional list of semantic types to filter by
 
         Returns:
@@ -400,6 +308,8 @@ class ConceptLinkerService:
 
         if self._qdrant_client is None:
             raise RuntimeError("Qdrant client not initialized. Call load() first.")
+
+        top_k = top_k or get_config().search.top_k
 
         # Build queries with entity markers
         queries = [self._build_query(m) for m in mentions]

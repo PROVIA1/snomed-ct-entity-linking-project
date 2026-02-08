@@ -9,13 +9,15 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoModel, AutoTokenizer
 
-# KRISSBERT model
-DEFAULT_MODEL = "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
-DEFAULT_MAX_LENGTH = 128
-
-# Entity markers
-ENT_START = "<ENT>"
-ENT_END = "</ENT>"
+from snomed_ct_entity_linking.concept_linking.utils import (
+    ENT_START,
+    ENT_END,
+    add_entity_markers_to_tokenizer,
+    build_query,
+    get_device,
+    wrap_with_markers,
+)
+from snomed_ct_entity_linking.config import get_config
 
 
 class KRISSBERTEmbedder:
@@ -26,30 +28,22 @@ class KRISSBERTEmbedder:
     Supports entity markers (<ENT> / </ENT>) for marking mentions.
 
     Args:
-        model_name: HuggingFace model ID
+        model_name: HuggingFace model ID (default from config)
         device: Device for inference ('cuda', 'mps', 'cpu', or None for auto)
-        max_length: Maximum token length
+        max_length: Maximum token length (default from config)
     """
 
     def __init__(
         self,
-        model_name: str = DEFAULT_MODEL,
+        model_name: str | None = None,
         device: str | None = None,
-        max_length: int = DEFAULT_MAX_LENGTH,
+        max_length: int | None = None,
     ) -> None:
-        self.model_name = model_name
-        self.max_length = max_length
+        config = get_config()
 
-        # Auto-select device
-        if device is None:
-            if torch.cuda.is_available():
-                device = "cuda"
-            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                device = "mps"
-            else:
-                device = "cpu"
-
-        self.device = torch.device(device)
+        self.model_name = model_name or config.models.krissbert
+        self.max_length = max_length or config.search.max_length
+        self.device = get_device(device)
         self._tokenizer = None
         self._model = None
 
@@ -59,13 +53,7 @@ class KRISSBERTEmbedder:
         self._model = AutoModel.from_pretrained(self.model_name)
 
         # Add entity markers as special tokens
-        special_tokens = [ENT_START, ENT_END]
-        existing_tokens = set(self._tokenizer.get_vocab().keys())
-        tokens_to_add = [t for t in special_tokens if t not in existing_tokens]
-
-        if tokens_to_add:
-            self._tokenizer.add_special_tokens({"additional_special_tokens": tokens_to_add})
-            self._model.resize_token_embeddings(len(self._tokenizer))
+        add_entity_markers_to_tokenizer(self._tokenizer, self._model)
 
         self._model.to(self.device)
         self._model.eval()
@@ -78,7 +66,7 @@ class KRISSBERTEmbedder:
     @staticmethod
     def wrap_with_markers(text: str) -> str:
         """Wrap text with entity markers."""
-        return f"{ENT_START} {text} {ENT_END}"
+        return wrap_with_markers(text)
 
     @staticmethod
     def build_query(
@@ -97,28 +85,25 @@ class KRISSBERTEmbedder:
         Returns:
             Formatted query string with entity markers
         """
-        parts = []
-        if left_context:
-            parts.append(left_context)
-        parts.append(f"{ENT_START} {mention} {ENT_END}")
-        if right_context:
-            parts.append(right_context)
-        return " ".join(parts)
+        return build_query(mention, left_context, right_context)
 
     @torch.inference_mode()
-    def embed(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
+    def embed(self, texts: list[str], batch_size: int | None = None) -> np.ndarray:
         """
         Embed a list of texts.
 
         Args:
             texts: List of texts to embed (should already have entity markers)
-            batch_size: Batch size for inference
+            batch_size: Batch size for inference (default from config)
 
         Returns:
             numpy array of shape (len(texts), 768), L2-normalized
         """
         if not self.is_loaded:
             raise RuntimeError("Model not loaded. Call load() first.")
+
+        if batch_size is None:
+            batch_size = get_config().processing.batch_size
 
         all_embeddings = []
 
