@@ -4,6 +4,8 @@ Shared utilities for concept linking.
 Contains common constants and functions used across embedder, linker, and indexing.
 """
 
+import re
+
 import torch
 
 from snomed_ct_entity_linking.config import get_config
@@ -33,6 +35,72 @@ TYPE_TO_PARENT = {
 }
 
 VALID_PARENT_TYPES = {"procedure", "body structure", "finding"}
+
+# Section headers for clinical notes (from research stage_2)
+SECTION_HEADINGS = [
+    "Name:",
+    "Unit No:",
+    "Admission Date:",
+    "Discharge Date:",
+    "Date of Birth:",
+    "Sex:",
+    "Service:",
+    "Allergies:",
+    "Attending:",
+    "Chief Complaint:",
+    "History of Present Illness:",
+    "Past Medical History:",
+    "Social History:",
+    "Family History:",
+    "Physical Exam:",
+    "Pathology:",
+    "Brief Hospital Course:",
+    "Medications on Admission:",
+    "Discharge Medications:",
+    "Discharge Disposition:",
+    "Discharge Diagnosis:",
+    "Discharge Condition:",
+    "Discharge Instructions:",
+    "Followup Instructions:",
+    "Discharge:",
+    "Pertinent Results:",
+    "Studies:",
+    "Major Surgical or Invasive Procedure:",
+    "Review of systems:",
+    "REVIEW OF SYSTEMS:",
+    "ROS:",
+    "Labs:",
+    "Imaging:",
+    "LABS:",
+    "Vitals:",
+    "Active Issues:",
+    "Chronic Issues:",
+    "Transitional Issues:",
+    "FINAL DIAGNOSIS:",
+    "Assessment and Plan:",
+]
+
+# Sections to skip (admin/metadata, not clinical content)
+NOISY_SECTIONS = {
+    "Name:",
+    "Unit No:",
+    "Admission Date:",
+    "Discharge Date:",
+    "Date of Birth:",
+    "Sex:",
+    "Service:",
+    "Attending:",
+    "Medications on Admission:",
+    "Discharge Medications:",
+    "Followup Instructions:",
+}
+
+# Sections where context doesn't help (structured lists) - use term only, no surrounding context
+NO_CONTEXT_SECTIONS = {
+    "Chief Complaint:",
+    "Allergies:",
+    "Major Surgical or Invasive Procedure:",
+}
 
 
 def wrap_with_markers(text: str) -> str:
@@ -185,3 +253,62 @@ def get_filter_types_for_parent(parent_type: str) -> list[str] | None:
         "finding": ["finding", "disorder"],
     }
     return filter_map.get(parent_type)
+
+
+def extract_sections(text: str) -> dict[str, tuple[int, int]]:
+    """
+    Extract section boundaries from note text.
+
+    Returns:
+        Dict mapping section name to (start, end) offsets
+    """
+    if not text:
+        return {}
+
+    escaped_headings = [re.escape(h) for h in SECTION_HEADINGS]
+    pattern = r"(" + "|".join(escaped_headings) + r")"
+
+    sections = {}
+    matches = list(re.finditer(pattern, text, re.IGNORECASE))
+
+    for i, match in enumerate(matches):
+        section_name = match.group(1)
+        start = match.start()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+
+        # Normalize to canonical form
+        for heading in SECTION_HEADINGS:
+            if heading.lower() == section_name.lower():
+                section_name = heading
+                break
+
+        sections[section_name] = (start, end)
+
+    return sections
+
+
+def get_section_for_span(
+    sections: dict[str, tuple[int, int]],
+    start: int,
+    end: int,
+) -> str | None:
+    """
+    Get section name containing the span.
+
+    Args:
+        sections: Dict from extract_sections()
+        start: Start offset of span
+        end: End offset of span
+
+    Returns:
+        Section name or None if not in any section
+    """
+    for section_name, (sec_start, sec_end) in sections.items():
+        if start >= sec_start and end <= sec_end:
+            return section_name
+    return None
+
+
+def is_noisy_section(section: str | None) -> bool:
+    """Check if a section is considered noisy (admin/metadata)."""
+    return section in NOISY_SECTIONS if section else False

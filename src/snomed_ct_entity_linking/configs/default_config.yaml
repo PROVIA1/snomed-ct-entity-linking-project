@@ -48,3 +48,12 @@ data:
   index_output_dir: "data/index"          # Output directory for build-index metadata
   train_annotations: null                 # Training annotations CSV (optional)
   train_notes: null                       # Training notes CSV (optional)
+  # Athena/OMOP vocabulary paths (optional, for synonym enrichment)
+  athena_concept: null                    # Path to CONCEPT.csv from Athena download
+  athena_relationship: null               # Path to CONCEPT_RELATIONSHIP.csv from Athena download
+
+# Advanced indexing options
+indexing:
+  use_ontology_sentences: false           # Generate relationship-derived pseudo-sentences
+  use_athena_synonyms: false              # Include Athena/OMOP synonyms (~740K terms)
+  max_ontology_sentences: 10              # Max pseudo-sentences per concept

@@ -10,6 +10,9 @@ from pathlib import Path
 
 from snomed_ct_entity_linking.mention_detection.types import DetectedMention
 
+# Word boundary characters (from research stage_1/ahocorasick_spotter.py)
+DEFAULT_BOUNDARY: set[str] = set(' \t\n\r.,;:!?()[]{}"\'-/\\<>|@#$%^&*+=~`')
+
 
 class DictionarySpotter:
     """
@@ -148,16 +151,24 @@ class DictionarySpotter:
                 )
             )
 
-        # Remove duplicates and sort by position
-        seen = set()
-        unique_mentions = []
-        for m in mentions:
-            key = (m.start, m.end)
-            if key not in seen:
-                seen.add(key)
-                unique_mentions.append(m)
+        # Remove overlapping spans, keeping longest (matching research implementation)
+        if not mentions:
+            return []
 
-        return sorted(unique_mentions, key=lambda m: (m.start, m.end))
+        # Sort by length descending, then by start position
+        mentions.sort(key=lambda m: (-(m.end - m.start), m.start))
+
+        kept: list[DetectedMention] = []
+        for m in mentions:
+            # Check if this mention overlaps with any already kept
+            overlaps = any(
+                not (m.end <= k.start or k.end <= m.start)
+                for k in kept
+            )
+            if not overlaps:
+                kept.append(m)
+
+        return sorted(kept, key=lambda m: (m.start, m.end))
 
     def _normalize_text(self, text: str) -> tuple[str, list[int]]:
         """
@@ -193,19 +204,18 @@ class DictionarySpotter:
         """
         Check if span boundaries align with word boundaries.
 
-        A word boundary exists if the character before start (or after end)
-        is not alphanumeric.
+        Uses explicit boundary character set (matching research implementation).
         """
         # Check start boundary
         if start > 0:
             prev_char = text[start - 1]
-            if prev_char.isalnum():
+            if prev_char not in DEFAULT_BOUNDARY:
                 return False
 
         # Check end boundary
         if end < len(text):
             next_char = text[end]
-            if next_char.isalnum():
+            if next_char not in DEFAULT_BOUNDARY:
                 return False
 
         return True

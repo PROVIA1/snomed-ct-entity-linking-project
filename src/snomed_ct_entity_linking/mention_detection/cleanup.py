@@ -8,6 +8,7 @@ Filters out false positives based on:
 - Anonymization markers (e.g., ___ in MIMIC)
 - Blacklist terms
 - Lab value patterns
+- Trailing patterns (lab values, punctuation, connectors)
 """
 
 import json
@@ -15,6 +16,22 @@ import re
 from pathlib import Path
 
 from snomed_ct_entity_linking.mention_detection.types import CleanupResult, DetectedMention
+
+# Trailing patterns to trim from span boundaries (from research stage_1/preprocess.py)
+TRAILING_PATTERNS: list[tuple] = [
+    (r"-\d+\.?\d*$", "lab_value"),
+    (r"[:;,\.\-]+$", "punctuation"),
+    (
+        r"\s+(and|or|a|the|with|to|of|for|in|on|at|by|is|are|was|were|has|have|had|be|been|being)$",
+        "connector",
+        re.IGNORECASE,
+    ),
+    (
+        r"\s+(dressings?|changes?|levels?|values?|results?|tests?|studies|therapy|treatment|management)$",
+        "noun_suffix",
+        re.IGNORECASE,
+    ),
+]
 
 # Section headers detected in clinical notes
 SECTION_HEADERS = [
@@ -47,6 +64,7 @@ SECTION_HEADERS = [
 # Sections to exclude (produce many false positives)
 EXCLUDE_SECTIONS = {
     "medications on admission:",
+    "___ on admission:",  # MIMIC anonymization pattern
     "discharge medications:",
 }
 
@@ -83,8 +101,8 @@ class MentionCleanup:
             data = json.load(f)
             if isinstance(data, list):
                 self.blacklist = {term.lower() for term in data}
-            elif isinstance(data, dict) and "terms" in data:
-                self.blacklist = {term.lower() for term in data["terms"]}
+            elif isinstance(data, dict) and "blacklist" in data:
+                self.blacklist = {term.lower() for term in data["blacklist"]}
             else:
                 raise ValueError(f"Unexpected blacklist format in {path}")
 
@@ -268,6 +286,76 @@ class MentionCleanup:
             return True
         # Pattern: compound abbreviation like HCT-Hct-35
         return bool(re.fullmatch(r"[a-z]{1,6}-[a-z]{1,6}-\d+\.?\d*", t))
+
+    def trim_span(
+        self,
+        note_text: str,
+        start: int,
+        end: int,
+    ) -> tuple[int, int, str | None]:
+        """
+        Trim trailing patterns from span boundaries.
+
+        Returns (new_start, new_end, trim_type) where trim_type indicates
+        what was trimmed, or None if no trimming was done.
+        """
+        span_text = note_text[start:end]
+
+        for pattern_tuple in TRAILING_PATTERNS:
+            if len(pattern_tuple) == 2:
+                pattern, trim_type = pattern_tuple
+                flags = 0
+            else:
+                pattern, trim_type, flags = pattern_tuple
+
+            match = re.search(pattern, span_text, flags)
+            if match:
+                trim_len = len(match.group(0))
+                new_end = end - trim_len
+                new_text = note_text[start:new_end].strip()
+                # Only trim if result is still meaningful (at least 2 chars)
+                if len(new_text) >= 2:
+                    return start, new_end, trim_type
+
+        return start, end, None
+
+    def cleanup_with_trim(
+        self,
+        mentions: list[DetectedMention],
+        note_text: str,
+    ) -> CleanupResult:
+        """
+        Apply span trimming and all cleanup filters to mentions.
+
+        This version first trims trailing patterns before applying filters.
+
+        Args:
+            mentions: List of detected mentions
+            note_text: Full text of the clinical note
+
+        Returns:
+            CleanupResult with kept and dropped mentions
+        """
+        # First pass: trim spans
+        trimmed_mentions: list[DetectedMention] = []
+        for mention in mentions:
+            new_start, new_end, _ = self.trim_span(note_text, mention.start, mention.end)
+            if new_start != mention.start or new_end != mention.end:
+                # Create new mention with trimmed boundaries
+                trimmed_mentions.append(
+                    DetectedMention(
+                        start=new_start,
+                        end=new_end,
+                        text=note_text[new_start:new_end],
+                        score=mention.score,
+                        source=mention.source,
+                    )
+                )
+            else:
+                trimmed_mentions.append(mention)
+
+        # Second pass: apply standard cleanup
+        return self.cleanup(trimmed_mentions, note_text)
 
 
 # Default English stopwords relevant to clinical text

@@ -12,8 +12,12 @@ from snomed_ct_entity_linking.mention_detection.blacklist import (
     load_blacklist,
     save_blacklist,
 )
-from snomed_ct_entity_linking.mention_detection.cleanup import MentionCleanup
+from snomed_ct_entity_linking.mention_detection.cleanup import (
+    MentionCleanup,
+    TRAILING_PATTERNS,
+)
 from snomed_ct_entity_linking.mention_detection.dictionary_spotter import (
+    DEFAULT_BOUNDARY,
     DictionarySpotter,
 )
 from snomed_ct_entity_linking.mention_detection.gliner_detector import GLiNERDetector
@@ -42,4 +46,7 @@ __all__ = [
     # Blacklist
     "load_blacklist",
     "save_blacklist",
+    # Constants (from research alignment)
+    "DEFAULT_BOUNDARY",
+    "TRAILING_PATTERNS",
 ]

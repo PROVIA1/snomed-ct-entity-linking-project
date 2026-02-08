@@ -84,6 +84,17 @@ class DataConfig(BaseModel):
     index_output_dir: str | None = Field(default=None)  # Index output directory
     train_annotations: str | None = Field(default=None)  # Training annotations CSV
     train_notes: str | None = Field(default=None)  # Training notes CSV
+    # Athena/OMOP vocabulary paths (optional)
+    athena_concept: str | None = Field(default=None)  # CONCEPT.csv from Athena
+    athena_relationship: str | None = Field(default=None)  # CONCEPT_RELATIONSHIP.csv
+
+
+class IndexingConfig(BaseModel):
+    """Advanced indexing configuration."""
+
+    use_ontology_sentences: bool = Field(default=False)  # Generate pseudo-sentences
+    use_athena_synonyms: bool = Field(default=False)  # Include Athena/OMOP synonyms
+    max_ontology_sentences: int = Field(default=10)  # Max sentences per concept
 
 
 class Config(BaseModel):
@@ -97,6 +108,7 @@ class Config(BaseModel):
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     data: DataConfig = Field(default_factory=DataConfig)
+    indexing: IndexingConfig = Field(default_factory=IndexingConfig)
 
 
 def _get_package_default_config() -> Path:

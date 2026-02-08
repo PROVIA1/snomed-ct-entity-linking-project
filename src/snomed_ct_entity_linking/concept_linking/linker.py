@@ -12,7 +12,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from qdrant_client import QdrantClient
-from qdrant_client.models import FieldCondition, Filter, MatchAny
+from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
 from transformers import AutoModel, AutoTokenizer
 
 from snomed_ct_entity_linking.concept_linking.types import ConceptMatch, LinkingResult
@@ -20,7 +20,12 @@ from snomed_ct_entity_linking.concept_linking.utils import (
     add_entity_markers_to_tokenizer,
     build_query,
     extract_context_window,
+    extract_sections,
     get_device,
+    get_filter_types_for_parent,
+    get_parent_type,
+    get_section_for_span,
+    is_noisy_section,
 )
 from snomed_ct_entity_linking.config import get_config
 
@@ -195,6 +200,8 @@ class ConceptLinkerService:
         mention: str,
         top_k: int | None = None,
         semantic_types: list[str] | None = None,
+        graph_type: str | None = None,
+        exclude_train: bool = False,
     ) -> LinkingResult:
         """
         Link a single mention to SNOMED-CT concepts.
@@ -203,6 +210,8 @@ class ConceptLinkerService:
             mention: Mention text to link
             top_k: Number of candidates to return (default from config)
             semantic_types: Optional list of semantic types to filter by
+            graph_type: Optional entity type (e.g., "disorder") to infer semantic_types
+            exclude_train: Exclude training prototypes from search
 
         Returns:
             LinkingResult with ranked candidates
@@ -211,7 +220,18 @@ class ConceptLinkerService:
             This wraps the mention with entity markers.
             For context-aware linking, use link_with_context().
         """
-        results = self.link_batch([mention], top_k=top_k, semantic_types=semantic_types)
+        # Infer semantic types from graph_type if provided
+        if semantic_types is None and graph_type:
+            parent = get_parent_type(graph_type)
+            if parent:
+                semantic_types = get_filter_types_for_parent(parent)
+
+        results = self.link_batch(
+            [mention],
+            top_k=top_k,
+            semantic_types=semantic_types,
+            exclude_train=exclude_train,
+        )
         return results[0] if results else LinkingResult(mention=mention, candidates=[])
 
     def link_with_context(
@@ -221,6 +241,8 @@ class ConceptLinkerService:
         right_context: str = "",
         top_k: int | None = None,
         semantic_types: list[str] | None = None,
+        graph_type: str | None = None,
+        exclude_train: bool = False,
     ) -> LinkingResult:
         """
         Link a mention with surrounding context.
@@ -231,11 +253,19 @@ class ConceptLinkerService:
             right_context: Context after the mention
             top_k: Number of candidates to return (default from config)
             semantic_types: Optional list of semantic types to filter by
+            graph_type: Optional entity type (e.g., "disorder") to infer semantic_types
+            exclude_train: Exclude training prototypes from search
 
         Returns:
             LinkingResult with ranked candidates
         """
         top_k = top_k or get_config().search.top_k
+
+        # Infer semantic types from graph_type if provided
+        if semantic_types is None and graph_type:
+            parent = get_parent_type(graph_type)
+            if parent:
+                semantic_types = get_filter_types_for_parent(parent)
 
         query = self._build_query(mention, left_context, right_context)
         embedding = self._embed_texts([query])[0]
@@ -244,6 +274,7 @@ class ConceptLinkerService:
             query_vector=embedding,
             top_k=top_k,
             semantic_types=semantic_types,
+            exclude_train=exclude_train,
         )
 
         return LinkingResult(mention=mention, candidates=candidates)
@@ -255,7 +286,10 @@ class ConceptLinkerService:
         end: int,
         top_k: int | None = None,
         semantic_types: list[str] | None = None,
-    ) -> LinkingResult:
+        graph_type: str | None = None,
+        exclude_train: bool = False,
+        filter_noisy_sections: bool = False,
+    ) -> LinkingResult | None:
         """
         Link a mention using document context.
 
@@ -267,10 +301,20 @@ class ConceptLinkerService:
             end: End offset of mention
             top_k: Number of candidates to return (default from config)
             semantic_types: Optional list of semantic types to filter by
+            graph_type: Optional entity type (e.g., "disorder") to infer semantic_types
+            exclude_train: Exclude training prototypes from search
+            filter_noisy_sections: Skip mentions in noisy sections (Name, Dates, etc.)
 
         Returns:
-            LinkingResult with ranked candidates
+            LinkingResult with ranked candidates, or None if in noisy section
         """
+        # Check if in noisy section
+        if filter_noisy_sections:
+            sections = extract_sections(text)
+            section = get_section_for_span(sections, start, end)
+            if is_noisy_section(section):
+                return None
+
         left_ctx, mention, right_ctx = extract_context_window(
             text, start, end, self._context_window
         )
@@ -280,6 +324,8 @@ class ConceptLinkerService:
             right_context=right_ctx,
             top_k=top_k,
             semantic_types=semantic_types,
+            graph_type=graph_type,
+            exclude_train=exclude_train,
         )
 
     def link_batch(
@@ -287,6 +333,8 @@ class ConceptLinkerService:
         mentions: list[str],
         top_k: int | None = None,
         semantic_types: list[str] | None = None,
+        graph_types: list[str] | None = None,
+        exclude_train: bool = False,
     ) -> list[LinkingResult]:
         """
         Link multiple mentions to SNOMED-CT concepts.
@@ -294,7 +342,9 @@ class ConceptLinkerService:
         Args:
             mentions: List of mention texts to link
             top_k: Number of candidates to return per mention (default from config)
-            semantic_types: Optional list of semantic types to filter by
+            semantic_types: Optional list of semantic types to filter by (applies to all)
+            graph_types: Optional list of entity types per mention (for individual filtering)
+            exclude_train: Exclude training prototypes from search
 
         Returns:
             List of LinkingResult objects with candidates
@@ -315,10 +365,18 @@ class ConceptLinkerService:
 
         results = []
         for i, mention in enumerate(mentions):
+            # Per-mention semantic type filtering
+            mention_semantic_types = semantic_types
+            if graph_types and i < len(graph_types) and graph_types[i]:
+                parent = get_parent_type(graph_types[i])
+                if parent:
+                    mention_semantic_types = get_filter_types_for_parent(parent)
+
             candidates = self._search_and_dedupe(
                 query_vector=embeddings[i],
                 top_k=top_k,
-                semantic_types=semantic_types,
+                semantic_types=mention_semantic_types,
+                exclude_train=exclude_train,
             )
             results.append(LinkingResult(mention=mention, candidates=candidates))
 
@@ -329,6 +387,7 @@ class ConceptLinkerService:
         query_vector: np.ndarray,
         top_k: int,
         semantic_types: list[str] | None = None,
+        exclude_train: bool = False,
     ) -> list[ConceptMatch]:
         """
         Search for candidates and deduplicate by concept_id.
@@ -337,20 +396,46 @@ class ConceptLinkerService:
             query_vector: Query embedding
             top_k: Number of results after deduplication
             semantic_types: Optional list of semantic types to filter by
+            exclude_train: Exclude training prototypes from search (avoid data leakage)
 
         Returns:
             List of ConceptMatch candidates
         """
-        # Build filter if semantic types provided
-        query_filter = None
+        # Build filter conditions
+        must_conditions = []
+        must_not_conditions = []
+
+        # Add semantic type filter
         if semantic_types:
+            must_conditions.append(
+                FieldCondition(
+                    key="semantic_tag",
+                    match=MatchAny(any=semantic_types),
+                )
+            )
+
+        # Exclude training data if requested
+        if exclude_train:
+            must_not_conditions.append(
+                FieldCondition(
+                    key="source",
+                    match=MatchValue(value="train_data"),
+                )
+            )
+            # Also exclude train_prototype (used in research indexer)
+            must_not_conditions.append(
+                FieldCondition(
+                    key="source",
+                    match=MatchValue(value="train_prototype"),
+                )
+            )
+
+        # Build combined filter
+        query_filter = None
+        if must_conditions or must_not_conditions:
             query_filter = Filter(
-                must=[
-                    FieldCondition(
-                        key="semantic_tag",
-                        match=MatchAny(any=semantic_types),
-                    )
-                ]
+                must=must_conditions if must_conditions else None,
+                must_not=must_not_conditions if must_not_conditions else None,
             )
 
         # Search with high limit for deduplication
