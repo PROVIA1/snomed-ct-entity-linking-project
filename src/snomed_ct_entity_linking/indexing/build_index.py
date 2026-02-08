@@ -34,8 +34,8 @@ from qdrant_client.models import (
 from transformers import AutoModel, AutoTokenizer
 
 from snomed_ct_entity_linking.concept_linking.utils import (
-    ENT_START,
     ENT_END,
+    ENT_START,
     add_entity_markers_to_tokenizer,
     build_query,
     extract_context_window,
@@ -103,10 +103,7 @@ def make_point_id(
     id_scheme: str = "uuid",
 ) -> str | int:
     """Generate point ID for Qdrant."""
-    if index_text:
-        key = f"{source}|{concept_id}|{index_text}"
-    else:
-        key = f"{source}|{concept_id}|{term}"
+    key = f"{source}|{concept_id}|{index_text}" if index_text else f"{source}|{concept_id}|{term}"
     return stable_uuid_id(key) if id_scheme == "uuid" else stable_hash64_id(key)
 
 
@@ -257,8 +254,6 @@ def load_training_mentions(
 
     print(f"Loaded {len(out):,} training surface forms (with context)")
     return out
-
-
 
 
 @torch.inference_mode()
@@ -453,7 +448,9 @@ def build_index(
             ignore_index=True,
         )
     else:
-        all_df = df[["concept_id", "term", "index_text", "semantic_tag", "source", "section"]].copy()
+        all_df = df[
+            ["concept_id", "term", "index_text", "semantic_tag", "source", "section"]
+        ].copy()
 
     all_df = all_df.sort_values(["source", "concept_id", "term"]).reset_index(drop=True)
     total = len(all_df)

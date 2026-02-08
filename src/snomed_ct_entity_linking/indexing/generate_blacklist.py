@@ -134,7 +134,9 @@ def generate_blacklist(
             blacklist.add(term)
 
     # Calculate statistics
-    total_fps = sum(detailed_stats[term]["preds"] - detailed_stats[term]["matches"] for term in blacklist)
+    total_fps = sum(
+        detailed_stats[term]["preds"] - detailed_stats[term]["matches"] for term in blacklist
+    )
     total_preds = sum(detailed_stats[term]["preds"] for term in blacklist)
 
     print("\nResults:")

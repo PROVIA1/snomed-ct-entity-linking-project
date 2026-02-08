@@ -4,7 +4,6 @@ Shared utilities for concept linking.
 Contains common constants and functions used across embedder, linker, and indexing.
 """
 
-import numpy as np
 import torch
 
 from snomed_ct_entity_linking.config import get_config
@@ -180,10 +179,9 @@ def get_parent_type(type_str: str | None) -> str | None:
 
 def get_filter_types_for_parent(parent_type: str) -> list[str] | None:
     """Get the list of semantic_tag values to filter on for a parent type."""
-    if parent_type == "procedure":
-        return ["procedure", "regime/therapy"]
-    elif parent_type == "body structure":
-        return ["body structure", "morphologic abnormality", "cell structure"]
-    elif parent_type == "finding":
-        return ["finding", "disorder"]
-    return None
+    filter_map = {
+        "procedure": ["procedure", "regime/therapy"],
+        "body structure": ["body structure", "morphologic abnormality", "cell structure"],
+        "finding": ["finding", "disorder"],
+    }
+    return filter_map.get(parent_type)

@@ -44,8 +44,7 @@ def find_description_file(rf2_root: Path) -> Path:
     snapshot_files = [
         p
         for p in desc_files
-        if ("snapshot" in p.name.lower())
-        or any("snapshot" in part.lower() for part in p.parts)
+        if ("snapshot" in p.name.lower()) or any("snapshot" in part.lower() for part in p.parts)
     ]
     candidates = snapshot_files if snapshot_files else desc_files
 

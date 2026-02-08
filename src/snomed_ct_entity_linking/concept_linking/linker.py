@@ -17,14 +17,10 @@ from transformers import AutoModel, AutoTokenizer
 
 from snomed_ct_entity_linking.concept_linking.types import ConceptMatch, LinkingResult
 from snomed_ct_entity_linking.concept_linking.utils import (
-    ENT_START,
-    ENT_END,
     add_entity_markers_to_tokenizer,
     build_query,
     extract_context_window,
     get_device,
-    get_filter_types_for_parent,
-    get_parent_type,
 )
 from snomed_ct_entity_linking.config import get_config
 
@@ -388,9 +384,7 @@ class ConceptLinkerService:
                 )
 
         # Sort by score and return top_k
-        sorted_candidates = sorted(
-            concept_best.values(), key=lambda x: x.score, reverse=True
-        )
+        sorted_candidates = sorted(concept_best.values(), key=lambda x: x.score, reverse=True)
         return sorted_candidates[:top_k]
 
     async def check_connection(self) -> bool:

@@ -10,8 +10,6 @@ import torch.nn.functional as F
 from transformers import AutoModel, AutoTokenizer
 
 from snomed_ct_entity_linking.concept_linking.utils import (
-    ENT_START,
-    ENT_END,
     add_entity_markers_to_tokenizer,
     build_query,
     get_device,

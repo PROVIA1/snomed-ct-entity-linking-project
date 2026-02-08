@@ -92,24 +92,42 @@ class EntityLinkingPipeline:
         config = get_config()
 
         # Apply config defaults
-        self.gliner_model_path = Path(gliner_model_path) if gliner_model_path else (
-            Path(config.models.gliner_path) if config.models.gliner_path else None
+        self.gliner_model_path = (
+            Path(gliner_model_path)
+            if gliner_model_path
+            else (Path(config.models.gliner_path) if config.models.gliner_path else None)
         )
-        self.entity_types_path = Path(entity_types_path) if entity_types_path else (
-            Path(config.models.entity_types_path) if config.models.entity_types_path else None
+        self.entity_types_path = (
+            Path(entity_types_path)
+            if entity_types_path
+            else (
+                Path(config.models.entity_types_path) if config.models.entity_types_path else None
+            )
         )
-        self.surface_forms_path = Path(surface_forms_path) if surface_forms_path else (
-            Path(config.pipeline.surface_forms_path) if config.pipeline.surface_forms_path else None
+        self.surface_forms_path = (
+            Path(surface_forms_path)
+            if surface_forms_path
+            else (
+                Path(config.pipeline.surface_forms_path)
+                if config.pipeline.surface_forms_path
+                else None
+            )
         )
-        self.blacklist_path = Path(blacklist_path) if blacklist_path else (
-            Path(config.pipeline.blacklist_path) if config.pipeline.blacklist_path else None
+        self.blacklist_path = (
+            Path(blacklist_path)
+            if blacklist_path
+            else (Path(config.pipeline.blacklist_path) if config.pipeline.blacklist_path else None)
         )
         self.qdrant_url = qdrant_url or config.qdrant.url
         self.qdrant_collection = qdrant_collection or config.qdrant.collection
         self.model_name = model_name or config.models.krissbert
         self.use_gliner = use_gliner if use_gliner is not None else config.pipeline.use_gliner
-        self.use_dictionary = use_dictionary if use_dictionary is not None else config.pipeline.use_dictionary
-        self.gliner_threshold = gliner_threshold if gliner_threshold is not None else config.gliner.threshold
+        self.use_dictionary = (
+            use_dictionary if use_dictionary is not None else config.pipeline.use_dictionary
+        )
+        self.gliner_threshold = (
+            gliner_threshold if gliner_threshold is not None else config.gliner.threshold
+        )
         self.use_context = use_context if use_context is not None else config.pipeline.use_context
 
         # Components (lazy loaded)
