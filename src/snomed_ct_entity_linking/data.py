@@ -319,3 +319,102 @@ def load_terms_from_parquet(parquet_path: str | Path) -> list[dict]:
     table = pq.read_table(parquet_path)
     return table.to_pylist()
 
+
+# =============================================================================
+# PhysioNet Clinical Notes and Annotations
+# =============================================================================
+
+
+def load_notes(path: str | Path) -> list[dict]:
+    """
+    Load clinical notes from PhysioNet CSV file.
+
+    Reads MIMIC-IV clinical notes with columns: note_id, text
+
+    Args:
+        path: Path to notes CSV file (e.g., mimic-iv_notes_training_set.csv)
+
+    Returns:
+        List of dicts with keys: note_id (str), text (str)
+
+    Raises:
+        FileNotFoundError: If CSV file doesn't exist
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Notes file not found: {path}")
+
+    notes = []
+    with open(path, 'r', encoding='utf-8') as file:
+        reader = csv.DictReader(file)
+        for row in reader:
+            notes.append({
+                'note_id': str(row['note_id']),
+                'text': row['text'],
+            })
+
+    return notes
+
+
+def load_annotations(path: str | Path) -> list[dict]:
+    """
+    Load span annotations from PhysioNet CSV file.
+
+    Reads annotation file with columns: note_id, start, end, concept_id
+
+    Args:
+        path: Path to annotations CSV file (e.g., train_annotations.csv)
+
+    Returns:
+        List of dicts with keys: note_id (str), start (int), end (int), concept_id (str)
+
+    Raises:
+        FileNotFoundError: If CSV file doesn't exist
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Annotations file not found: {path}")
+
+    annotations = []
+    with open(path, 'r', encoding='utf-8') as file:
+        reader = csv.DictReader(file)
+        for row in reader:
+            annotations.append({
+                'note_id': str(row['note_id']),
+                'start': int(row['start']),
+                'end': int(row['end']),
+                'concept_id': str(row['concept_id']),
+            })
+
+    return annotations
+
+
+def create_note_text_lookup(notes: list[dict]) -> dict[str, str]:
+    """
+    Create a note_id -> text mapping for fast lookup.
+
+    Args:
+        notes: List of note dicts from load_notes()
+
+    Returns:
+        Dict mapping note_id to text content
+    """
+    return {note['note_id']: note['text'] for note in notes}
+
+
+def extract_mention_text(text: str, start: int, end: int) -> str | None:
+    """
+    Extract mention text from note with bounds checking.
+
+    Args:
+        text: Full note text
+        start: Start character offset
+        end: End character offset
+
+    Returns:
+        Extracted text slice, or None if bounds are invalid
+    """
+    if start < 0 or end < 0 or start >= end or end > len(text):
+        return None
+    return text[start:end]
+

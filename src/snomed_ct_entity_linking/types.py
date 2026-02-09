@@ -34,3 +34,19 @@ class SnomedTextDefinition:
     """A SNOMED CT text definition for a concept."""
     concept_id: str
     definition: str
+
+
+@dataclass
+class ClinicalNote:
+    """A clinical note from PhysioNet MIMIC-IV dataset."""
+    note_id: str
+    text: str
+
+
+@dataclass
+class Annotation:
+    """A span annotation linking text to a SNOMED CT concept."""
+    note_id: str
+    start: int
+    end: int
+    concept_id: str
