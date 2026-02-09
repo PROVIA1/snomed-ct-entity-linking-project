@@ -1,0 +1,79 @@
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+import os
+import yaml
+
+
+CONFIG_DIR = Path(__file__).resolve().parent
+DEFAULT_CONFIG_PATH = CONFIG_DIR / "config.yaml"
+
+
+@dataclass
+class PhysionetConfig:
+    train_notes: str
+    train_annotations: str
+    test_notes: str
+    test_annotations: str
+
+
+@dataclass
+class AthenaConfig:
+    concept_file: str
+    relationship_file: str
+
+
+@dataclass
+class DataConfig:
+    snomed_rf2_dir: str
+    physionet: PhysionetConfig
+    athena: AthenaConfig
+    terms_parquet: str
+
+
+@dataclass
+class ModelsConfig:
+    gliner: str
+    krissbert: str
+    gliner_local: Optional[str] = None
+
+
+@dataclass
+class InfrastructureConfig:
+    qdrant_url: str
+    qdrant_collection: str
+
+
+@dataclass
+class Config:
+    data: DataConfig
+    models: ModelsConfig
+    infrastructure: InfrastructureConfig
+
+    @classmethod
+    def from_yaml(cls, path: Optional[Path] = None) -> "Config":
+        """Load configuration from YAML file."""
+        config_path = path or Path(os.getenv("CONFIG_PATH", str(DEFAULT_CONFIG_PATH)))
+
+        with open(config_path) as f:
+            raw = yaml.safe_load(f)
+
+        return cls(
+            data=DataConfig(
+                snomed_rf2_dir=raw["data"]["snomed_rf2_dir"],
+                physionet=PhysionetConfig(**raw["data"]["physionet"]),
+                athena=AthenaConfig(**raw["data"]["athena"]),
+                terms_parquet=raw["data"]["terms_parquet"],
+            ),
+            models=ModelsConfig(
+                gliner=raw["models"]["gliner"],
+                krissbert=raw["models"]["krissbert"],
+                gliner_local=raw["models"].get("gliner_local"),
+            ),
+            infrastructure=InfrastructureConfig(**raw["infrastructure"]),
+        )
+
+
+def load_config(path: Optional[Path] = None) -> Config:
+    """Convenience function to load configuration."""
+    return Config.from_yaml(path)
