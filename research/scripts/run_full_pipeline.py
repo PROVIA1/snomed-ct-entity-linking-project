@@ -39,9 +39,12 @@ Usage:
 
 Prerequisites:
     1. Qdrant running (docker run -d -p 6333:6333 qdrant/qdrant)
-    2. SNOMED RF2 data in research/data/snomedgraph/
+    2. SNOMED RF2, PhysioNet, and Athena data files present
     3. NER model (GatorTron/GLiNER/BioClinicalBERT - auto-downloads from HuggingFace)
     4. Linker model (KRISSBERT/SapBERT - auto-downloads from HuggingFace)
+    5. All data paths configured in research/config.yaml
+   
+
 """
 from __future__ import annotations
 
@@ -51,8 +54,20 @@ import sys
 import time
 from pathlib import Path
 
-# Path configuration
+# Add scripts directory to path for config import
 SCRIPTS_DIR = Path(__file__).parent
+sys.path.insert(0, str(SCRIPTS_DIR))
+from config import (
+    load_config,
+    get_terms_parquet_path,
+    get_model_config,
+    get_infrastructure_config,
+)
+
+# Load configuration (validates all required data files)
+config = load_config()
+
+# Path configuration
 PROJECT_ROOT = SCRIPTS_DIR.parent.parent  # research/scripts -> project root
 
 # Stage scripts
@@ -61,9 +76,10 @@ STAGE2_SCRIPT = SCRIPTS_DIR / "stage_2" / "run_stage2_pipeline.py"
 STAGE2_DIR = SCRIPTS_DIR / "stage_2"
 EXTRACT_TERMS_SCRIPT = STAGE2_DIR / "extract_snomed_terms.py"
 
-# Default paths
+# Output paths
 STAGE1_OUTPUT = PROJECT_ROOT / "research" / "results" / "stage1_output" / "stage1_predictions.csv"
 STAGE2_OUTPUT = PROJECT_ROOT / "research" / "results" / "stage2_output" / "linked_predictions.csv"
+<<<<<<< HEAD
 TERMS_PARQUET = PROJECT_ROOT / "research" / "data" / "snomedgraph" / "terms.parquet"
 MODELS_DIR = PROJECT_ROOT / "research" / "models"
 
@@ -83,6 +99,17 @@ NER_MODEL_CONFIG = {
     },
 }
 DEFAULT_NER_MODEL = "gatortron"
+=======
+
+# From config
+TERMS_PARQUET = get_terms_parquet_path(config)
+models = get_model_config(config)
+infra = get_infrastructure_config(config)
+
+# Model config
+GLINER_MODEL_DIR = Path(models["gliner_local"]) if models["gliner_local"] else None
+GLINER_HF_MODEL = models["gliner"]
+>>>>>>> origin/concept-id-mapping
 DEFAULT_ENTITY_TYPES = ["Body structure", "Clinical finding", "Procedure"]
 
 # GLiNER specific (for text mode which uses GLiNER)
@@ -90,6 +117,7 @@ GLINER_MODEL_DIR = NER_MODEL_CONFIG["gliner"]["local_path"]
 GLINER_HF_MODEL = NER_MODEL_CONFIG["gliner"]["hf_model"]
 
 # Qdrant config
+<<<<<<< HEAD
 QDRANT_URL = "http://localhost:6333"
 
 # Linker model configurations (same as Stage 2)
@@ -108,13 +136,17 @@ LINKER_CONFIG = {
     },
 }
 DEFAULT_LINKER_MODEL = "krissbert"
+=======
+QDRANT_URL = infra["qdrant_url"]
+QDRANT_COLLECTION = infra["qdrant_collection"]
+>>>>>>> origin/concept-id-mapping
 
 
 def resolve_gliner_model(model_arg: str = None) -> str:
     """Resolve GLiNER model - supports local path or HuggingFace ID."""
     if model_arg:
         return model_arg
-    if GLINER_MODEL_DIR.exists():
+    if GLINER_MODEL_DIR is not None and GLINER_MODEL_DIR.exists():
         return str(GLINER_MODEL_DIR)
     return GLINER_HF_MODEL
 
@@ -292,9 +324,9 @@ def check_prerequisites_quick(gliner_model: str = None, linker_model: str = DEFA
     if not check_collection_exists(linker_model):
         missing.append(f"Qdrant collection '{collection_name}' not found")
 
-    # GLiNER: check local path only if no model arg and not using HF default
+    # GLiNER: check local path only if configured and using local model
     model_id = resolve_gliner_model(gliner_model)
-    if model_id == str(GLINER_MODEL_DIR) and not GLINER_MODEL_DIR.exists():
+    if GLINER_MODEL_DIR is not None and model_id == str(GLINER_MODEL_DIR) and not GLINER_MODEL_DIR.exists():
         missing.append(f"GLiNER model not found at {GLINER_MODEL_DIR}")
     # If using HuggingFace ID, assume it's available (will download on use)
 

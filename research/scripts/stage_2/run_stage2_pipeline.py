@@ -33,12 +33,23 @@ from pathlib import Path
 STAGE2_DIR = Path(__file__).parent
 PROJECT_ROOT = STAGE2_DIR.parent.parent.parent  # research/scripts/stage_2 -> project root
 
-# Data paths
-DATA_DIR = PROJECT_ROOT / "research" / "data"
-TERMS_PARQUET = DATA_DIR / "snomedgraph" / "terms.parquet"
-TEST_NOTES = DATA_DIR / "mimic-iv_notes_test_set.csv"
+# Add parent directory to path for config import
+sys.path.insert(0, str(STAGE2_DIR.parent))
+from config import load_config, get_terms_parquet_path, get_physionet_paths, get_infrastructure_config
 
-# Stage 1 input
+# Load configuration (validates all required data files)
+config = load_config()
+
+# Paths from config
+TERMS_PARQUET = get_terms_parquet_path(config)
+physionet = get_physionet_paths(config)
+TEST_NOTES = physionet["test_notes"]
+
+infra = get_infrastructure_config(config)
+QDRANT_URL = infra["qdrant_url"]
+QDRANT_COLLECTION = infra["qdrant_collection"]
+
+# Stage 1 input/output paths
 STAGE1_OUTPUT_DIR = PROJECT_ROOT / "research" / "results" / "stage1_output"
 DEFAULT_NER_MODEL = "gatortron"
 STAGE1_PREDICTIONS = STAGE1_OUTPUT_DIR / f"merged_dict_{DEFAULT_NER_MODEL}.csv"
@@ -46,7 +57,7 @@ STAGE1_PREDICTIONS = STAGE1_OUTPUT_DIR / f"merged_dict_{DEFAULT_NER_MODEL}.csv"
 # Stage 2 output
 STAGE2_OUTPUT_DIR = PROJECT_ROOT / "research" / "results" / "stage2_output"
 
-# Qdrant configuration
+# Qdrant configuration (override config value for linker flexibility)
 QDRANT_URL = "http://localhost:6333"
 
 # Linker model configurations
