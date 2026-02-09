@@ -1,7 +1,9 @@
-import torch
 import re
-from .mention_detection import GlinerPrediction
-from typing import List
+from typing import List, Tuple, Dict
+
+import torch
+
+from .types import GlinerPrediction
 
 def get_device() -> str:                                                                                                                                                                                                                                       
     if torch.cuda.is_available():                                                                                                                                                                                                                              
@@ -93,4 +95,136 @@ def chunk_text(text: str, max_chars: int = 8000, overlap: int = 800) -> List[tup
             break
         start += step
     return chunks
+
+
+def tokenize_with_offsets(text: str) -> Tuple[List[str], List[Tuple[int, int]]]:
+    """
+    Whitespace tokenization preserving exact [start,end) char offsets for each token.
+    Handles multiple spaces, tabs, and newlines correctly.
+    """
+    tokens: List[str] = []
+    offsets: List[Tuple[int, int]] = []
+    position = 0
+    text_length = len(text)
+
+    while position < text_length:
+        while position < text_length and text[position].isspace():
+            position += 1
+        if position >= text_length:
+            break
+
+        start = position
+        while position < text_length and not text[position].isspace():
+            position += 1
+        end = position
+
+        tokens.append(text[start:end])
+        offsets.append((start, end))
+
+    return tokens, offsets
+
+def trim_span_whitespace(text: str, start: int, end: int) -> Tuple[int, int]:
+    """Trim leading/trailing whitespace inside [start,end) span."""
+    text_length = len(text)
+    start = max(0, min(int(start), text_length))
+    end = max(0, min(int(end), text_length))
+    if start >= end:
+        return start, start
+
+    while start < end and text[start].isspace():
+        start += 1
+    while end > start and text[end - 1].isspace():
+        end -= 1
+
+    return start, end
+
+def char_span_to_token_span_overlap(
+    char_start: int,
+    char_end: int,
+    offsets: List[Tuple[int, int]],
+) -> Tuple[int | None, int | None]:
+    """
+    Map [char_start,char_end) to token indices [start_token,end_token] (inclusive end)
+    by ANY overlap with token spans (robust, but can slightly over-extend).
+    """
+    start_token = None
+    end_token = None
+
+    for token_index, (token_start, token_end) in enumerate(offsets):
+        if char_start < token_end and char_end > token_start:  # overlap
+            if start_token is None:
+                start_token = token_index
+            end_token = token_index
+
+    return start_token, end_token
+
+def char_span_to_token_span_strict(
+    char_start: int,
+    char_end: int,
+    offsets: List[Tuple[int, int]],
+) -> Tuple[int | None, int | None]:
+    """
+    Stricter mapping: start/end by overlap, but require interior tokens to be fully contained.
+    This can drop more spans but reduces over-extension.
+    """
+    start_token, end_token = char_span_to_token_span_overlap(char_start, char_end, offsets)
+    if start_token is None or end_token is None:
+        return None, None
+
+    for token_index in range(start_token + 1, end_token):
+        token_start, token_end = offsets[token_index]
+        if not (token_start >= char_start and token_end <= char_end):
+            return None, None
+
+    return start_token, end_token
+
+def chunk_tokens_with_overlap(
+    tokens: List[str],
+    ner_spans: List[List],
+    max_tokens: int = 512,
+    stride: int = 128,
+) -> List[Dict]:
+    """
+    Split long token sequences into overlapping windows and remap token-level ner spans.
+
+    tokens: full token list
+    ner_spans: list of [start_token, end_token, label] in full-token indices
+    max_tokens: window size
+    stride: overlap size (step = max_tokens - stride)
+
+    Returns list of {"tokenized_text": window_tokens, "ner": window_spans}
+    """
+    assert 0 <= stride < max_tokens, "stride must be in [0, max_tokens)"
+    chunks: List[Dict] = []
+
+    token_count = len(tokens)
+    step = max_tokens - stride
+    start = 0
+
+    while start < token_count:
+        end = min(start + max_tokens, token_count)
+        window_tokens = tokens[start:end]
+
+        window_spans: List[List] = []
+        for span_start, span_end, label in ner_spans:
+            # span completely outside this window
+            if span_end < start or span_start >= end:
+                continue
+
+            # clamp span to window and remap to window-relative indices
+            window_span_start = max(span_start, start) - start
+            window_span_end = min(span_end, end - 1) - start
+            if window_span_start <= window_span_end:
+                window_spans.append([window_span_start, window_span_end, label])
+
+        # keep only windows that have at least one entity
+        if window_spans:
+            chunks.append({"tokenized_text": window_tokens, "ner": window_spans})
+
+        if end == token_count:
+            break
+        start += step
+
+    return chunks
+
 

@@ -1,30 +1,18 @@
-from typing import Dict, List, Set, Tuple
-import re
-from dataclasses import dataclass
-
+from typing import List
 
 import ahocorasick
 import torch
 from gliner import GLiNER
 
-from .config import Config, load_config
+from .config import load_config
+from .types import GlinerPrediction
 from .utils import (
     get_device,
-    clean_mention_whitespace
+    clean_mention_whitespace,
+    align_offset_with_surface_form,
+    prune_overlapping_spans,
+    chunk_text,
 )
-
-
-###############
-#   GLINER    #
-###############
-
-@dataclass
-class GlinerPrediction:
-    start: int
-    end: int
-    text: str
-    label: str
-    score: float
 
 class Gliner:
 
@@ -53,23 +41,23 @@ class Gliner:
 
         all_predictions = []
 
-        for chunk_start, _, chunk_text in self.chunk_text(text):
+        for chunk_start, _, chunk in chunk_text(text):
             raw_predictions = self.model.predict_entities(
-                chunk_text, labels=labels, threshold=self.threshold
+                chunk, labels=labels, threshold=self.threshold
             )
             for raw in raw_predictions:
                 start = int(raw["start"]) + chunk_start
                 end = int(raw["end"]) + chunk_start
-                start, end, _ = self.align_offset_with_surface_form(text, start, end)
+                start, end, _ = align_offset_with_surface_form(text, start, end)
                 if start < end:
                     all_predictions.append(GlinerPrediction(
                         start=start,
                         end=end,
-                        text=self.clean_mention_whitespace(text[start:end]),
+                        text=clean_mention_whitespace(text[start:end]),
                         label=raw["label"],
                         score=raw.get("score", 0.0),
                     ))
 
-        return self.prune_overlapping_spans(all_predictions)
+        return prune_overlapping_spans(all_predictions)
 
 
