@@ -1,7 +1,4 @@
 import pytest
-import tempfile
-import json
-from pathlib import Path
 
 from snomed_ct_entity_linking.data import (
     extract_mention_text,
@@ -9,7 +6,6 @@ from snomed_ct_entity_linking.data import (
     build_parent_map,
     get_descendants,
     clean_annotations,
-    load_blacklist,
 )
 
 
@@ -181,42 +177,3 @@ class TestCleanAnnotations:
         assert concept_ids == {"100", "200"}
 
 
-class TestLoadBlacklist:
-    """Test blacklist loading from JSON with two formats."""
-
-    def test_loads_list_format(self):
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            json.dump(["Term One", "TERM TWO", "  term three  "], f)
-            path = f.name
-
-        try:
-            result = load_blacklist(path)
-            assert result == {"term one", "term two", "term three"}
-        finally:
-            Path(path).unlink()
-
-    def test_loads_dict_format(self):
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            json.dump({"blacklist": ["Alpha", "Beta"]}, f)
-            path = f.name
-
-        try:
-            result = load_blacklist(path)
-            assert result == {"alpha", "beta"}
-        finally:
-            Path(path).unlink()
-
-    def test_invalid_format_raises(self):
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            json.dump({"wrong_key": ["a", "b"]}, f)
-            path = f.name
-
-        try:
-            with pytest.raises(ValueError, match="Invalid blacklist format"):
-                load_blacklist(path)
-        finally:
-            Path(path).unlink()
-
-    def test_file_not_found(self):
-        with pytest.raises(FileNotFoundError):
-            load_blacklist("/nonexistent/path.json")

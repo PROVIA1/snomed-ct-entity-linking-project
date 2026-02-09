@@ -545,41 +545,8 @@ def clean_annotations(
 
 
 # =============================================================================
-# Helper Loaders (Blacklist, Entity Types)
+# Helper Loaders (Entity Types)
 # =============================================================================
-
-
-def load_blacklist(path: str | Path) -> set[str]:
-    """
-    Load blacklist terms from JSON file.
-
-    Supports two formats:
-    - List: ["term1", "term2", ...]
-    - Dict with 'blacklist' key: {"blacklist": ["term1", ...]}
-
-    Args:
-        path: Path to blacklist JSON file
-
-    Returns:
-        Set of lowercase blacklist terms
-
-    Raises:
-        FileNotFoundError: If file doesn't exist
-        ValueError: If JSON format is invalid
-    """
-    path = Path(path)
-    if not path.exists():
-        raise FileNotFoundError(f"Blacklist file not found: {path}")
-
-    with open(path, 'r', encoding='utf-8') as file:
-        data = json.load(file)
-
-    if isinstance(data, list):
-        return set(term.lower().strip() for term in data)
-    elif isinstance(data, dict) and 'blacklist' in data:
-        return set(term.lower().strip() for term in data['blacklist'])
-    else:
-        raise ValueError("Invalid blacklist format: expected list or dict with 'blacklist' key")
 
 
 def load_entity_types(path: str | Path) -> list[str]:
