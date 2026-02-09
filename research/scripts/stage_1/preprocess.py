@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
-Span preprocessing: fix boundaries, filter noise, deduplicate.
+Span preprocessing: filter noise, deduplicate.
 
 Pipeline:
-1. Fix span boundaries (trim trailing patterns)
-2. Dedup overlapping spans (longest wins)
-3. Remove exact duplicates
-4. Filter: headers, excluded sections, stopwords, punctuation, etc.
-5. Final dedup (longest wins)
+1. Dedup overlapping spans (longest wins)
+2. Remove exact duplicates
+3. Filter: headers, excluded sections, stopwords, punctuation, etc.
+4. Final dedup (longest wins)
 """
 
 import argparse
@@ -27,13 +26,6 @@ except Exception as e:
         "Then: python -c \"import nltk; nltk.download('stopwords')\""
     ) from e
 
-
-TRAILING_PATTERNS = [
-    (r'-\d+\.?\d*$', 'lab_value'),
-    (r'[:;,\.\-]+$', 'punctuation'),
-    (r'\s+(and|or|a|the|with|to|of|for|in|on|at|by|is|are|was|were|has|have|had|be|been|being)$', 'connector', re.IGNORECASE),
-    (r'\s+(dressings?|changes?|levels?|values?|results?|tests?|studies|therapy|treatment|management)$', 'noun_suffix', re.IGNORECASE),
-]
 
 SECTION_HEADERS = [
     "past medical history:", "allergies:", "history of present illness:",
@@ -162,28 +154,6 @@ def header_overlap_fraction(hits: List[Tuple[int, int, str]], start: int, end: i
     return max_overlap / span_len
 
 
-def trim_span(note_text: str, start: int, end: int):
-    """Trim trailing patterns. Returns (new_start, new_end, trim_type) or None."""
-    span_text = note_text[start:end]
-
-    for pattern_tuple in TRAILING_PATTERNS:
-        if len(pattern_tuple) == 2:
-            pattern, trim_type = pattern_tuple
-            flags = 0
-        else:
-            pattern, trim_type, flags = pattern_tuple
-
-        match = re.search(pattern, span_text, flags)
-        if match:
-            trim_len = len(match.group(0))
-            new_end = end - trim_len
-            new_text = note_text[start:new_end].strip()
-            if len(new_text) >= 2:
-                return start, new_end, trim_type
-
-    return None
-
-
 def dedup_longest_wins(df: pd.DataFrame, note_col: str, start_col: str, end_col: str) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Remove overlapping spans, keep longest. Returns (kept, dropped)."""
     if df.empty:
@@ -228,14 +198,12 @@ def pick_col(df: pd.DataFrame, preferred: List[str]) -> str:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Preprocess spans: fix, filter, deduplicate")
+    ap = argparse.ArgumentParser(description="Preprocess spans: filter, deduplicate")
     ap.add_argument("--pred", required=True, help="Predictions CSV")
     ap.add_argument("--notes", required=True, help="Notes CSV")
-    ap.add_argument("--gold", help="Gold CSV (for span fix eval)")
     ap.add_argument("--out_kept", required=True, help="Output kept spans")
     ap.add_argument("--out_dropped", required=True, help="Output dropped spans")
     ap.add_argument("--blacklist_json", type=str, help="Blacklist JSON")
-    ap.add_argument("--skip_span_fix", action="store_true", help="Skip boundary fixing")
     args = ap.parse_args()
 
     global _BLACKLIST
@@ -258,53 +226,7 @@ def main():
 
     original_cols = list(preds.columns)
 
-    gold_set = set()
-    if args.gold:
-        gold = pd.read_csv(args.gold)
-        gold['note_id'] = gold['note_id'].astype(str)
-        for r in gold.itertuples():
-            gold_set.add((str(r.note_id), int(r.start), int(r.end)))
-
-    # 1. Fix span boundaries
-    trim_stats = {'lab_value': 0, 'punctuation': 0, 'connector': 0, 'noun_suffix': 0}
-    new_exact = 0
-
-    if not args.skip_span_fix:
-        fixed_rows = []
-        for _, row in preds.iterrows():
-            nid = str(row[note_col])
-            start = int(row[start_col])
-            end = int(row[end_col])
-            text = note_text_map.get(nid, '')
-
-            if not text:
-                fixed_rows.append(row.to_dict())
-                continue
-
-            result = trim_span(text, start, end)
-
-            if result:
-                new_start, new_end, trim_type = result
-                is_new_exact = (nid, new_start, new_end) in gold_set and (nid, start, end) not in gold_set
-
-                if is_new_exact:
-                    new_exact += 1
-                    trim_stats[trim_type] += 1
-
-                    new_row = row.to_dict()
-                    new_row[start_col] = new_start
-                    new_row[end_col] = new_end
-                    new_row[mention_col] = text[new_start:new_end]
-                    fixed_rows.append(new_row)
-                else:
-                    fixed_rows.append(row.to_dict())
-            else:
-                fixed_rows.append(row.to_dict())
-
-        preds = pd.DataFrame(fixed_rows)
-        print(f"Span fix: {new_exact} new exact matches")
-
-    # 2. First dedup pass
+    # 1. First dedup pass
     first_dedup_dropped = pd.DataFrame()
     pre_first_dedup = len(preds)
     if not preds.empty:
@@ -312,7 +234,7 @@ def main():
     first_dedup_count = pre_first_dedup - len(preds)
     print(f"First dedup: removed {first_dedup_count} overlapping spans")
 
-    # 3. Remove exact duplicates
+    # 2. Remove exact duplicates
     initial_count = len(preds)
     preds = preds.drop_duplicates(subset=[note_col, start_col, end_col])
     exact_dups = initial_count - len(preds)
@@ -332,7 +254,7 @@ def main():
             d["drop_reason"] = drop_reason
         return d
 
-    # 4. Apply filters
+    # 3. Apply filters
     for _, row in preds.iterrows():
         try:
             nid = str(row[note_col])
@@ -395,7 +317,7 @@ def main():
     kept_df = pd.DataFrame(kept_rows)
     dropped_df = pd.DataFrame(dropped_rows)
 
-    # 5. Final dedup
+    # 4. Final dedup
     pre_dedup = len(kept_df)
     if not kept_df.empty:
         kept_df, dedup_dropped = dedup_longest_wins(kept_df, note_col, start_col, end_col)
@@ -429,12 +351,6 @@ def main():
     if not dropped_df.empty:
         print("\nDrop reasons:")
         print(dropped_df["drop_reason"].value_counts().to_string())
-
-    if any(trim_stats.values()):
-        print("\nTrim types (new exact matches):")
-        for t, c in sorted(trim_stats.items(), key=lambda x: -x[1]):
-            if c > 0:
-                print(f"  {t}: {c}")
 
 
 if __name__ == "__main__":

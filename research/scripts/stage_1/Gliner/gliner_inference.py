@@ -17,9 +17,8 @@ import pandas as pd
 import torch
 from gliner import GLiNER
 
-# Default paths (relative to project root)
-PROJECT_BASE = Path(__file__).parent.parent.parent.parent
-DEFAULT_MODEL_DIR = PROJECT_BASE / "research" / "models" / "gliner_model_output2" / "final_model"
+# Default paths (run from project root)
+DEFAULT_MODEL_DIR = Path("research/models/gliner/final_model")
 DEFAULT_THRESHOLD = 0.5
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -71,28 +70,25 @@ def snap_span(text: str, st: int, en: int) -> tuple:
 
 def prune_overlapping_spans(preds: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    Greedy non-overlap pruning using:
-      - higher score
-      - longer span
-      - earlier start
+    Greedy non-overlap pruning: longest span wins.
+    Ties broken by earlier start position.
     """
-    def key(p):
-        s = float(p.get("score", 0.0))
-        st = int(p["start"]); en = int(p["end"])
-        return (-s, -(en - st), st)
+    # Sort by length (longest first), then start position
+    preds = sorted(preds, key=lambda p: (-(int(p["end"]) - int(p["start"])), int(p["start"])))
 
-    preds = sorted(preds, key=key)
     chosen = []
-    occupied = set()
+    kept_intervals = []
     for p in preds:
-        st = int(p["start"]); en = int(p["end"])  # end exclusive
-        if st >= en:
+        st, en = int(p["start"]), int(p["end"])
+        if en <= st:
             continue
-        if any(i in occupied for i in range(st, en)):
-            continue
-        chosen.append(p)
-        for i in range(st, en):
-            occupied.add(i)
+
+        # Check overlap with already kept intervals
+        overlaps = any(st < ke and ks < en for ks, ke in kept_intervals)
+        if not overlaps:
+            chosen.append(p)
+            kept_intervals.append((st, en))
+
     chosen.sort(key=lambda p: (int(p["start"]), int(p["end"])))
     return chosen
 
@@ -218,3 +214,8 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# python research/scripts/stage_1/Gliner/gliner_inference.py \
+#     --notes research/data/mimic-iv_notes_test_set.csv \
+#     --output research/results/gliner_output/gliner_test_predictions.csv

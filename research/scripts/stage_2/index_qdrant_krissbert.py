@@ -1,22 +1,15 @@
 #!/usr/bin/env python3
 """
-Index SNOMED terms using KRISSBERT with entity markers - VERSION 2.
+Index SNOMED terms into Qdrant using KRISSBERT embeddings.
 
-Improvements over v1:
-- Noisy section filtering for training prototypes
-- NO_CONTEXT_SECTIONS handling (no surrounding context for structured sections)
-- Section info stored in payload
-- OMOP ontology pseudo-sentences (relationship-derived context)
-- Term augmentation: DISABLED for now
-
-Indexes:
-1. SNOMED terms (535K) - indexed as: <ENT> term </ENT>
-2. Training mentions WITH CONTEXT (prototypes) - filtered by section
-3. OMOP/Athena synonyms (740K) - indexed as: <ENT> term </ENT>
-4. SNOMED ontology-derived pseudo-sentences - relationship-based context
+Indexes multiple data sources:
+- SNOMED terms from RF2 release
+- Training mention prototypes with surrounding context
+- OMOP/Athena synonyms
+- Ontology-derived pseudo-sentences from SNOMED relationships
 
 Usage:
-    python index_qdrant_krissbert_v2.py
+    python index_qdrant_krissbert.py
 """
 from __future__ import annotations
 
@@ -25,7 +18,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import List, Optional, Set, Dict
+from typing import List, Optional, Set, Dict, Tuple
 
 import numpy as np
 import pandas as pd
@@ -48,7 +41,7 @@ from tqdm import tqdm
 
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
 QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY")
-COLLECTION = os.environ.get("QDRANT_COLLECTION", "snomed_krissbert_v2")
+COLLECTION = os.environ.get("QDRANT_COLLECTION", "snomed_krissbert")
 
 # Data paths
 TERMS_PARQUET = Path("research/data/snomedgraph/terms.parquet")
@@ -93,7 +86,7 @@ INVALID_VOCABS = (
 # KRISSBERT model
 MODEL_NAME = os.environ.get("KRISSBERT_MODEL", "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL")
 MAX_LEN = int(os.environ.get("MAX_LEN", "128"))
-BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "64"))
+BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "256"))
 LOG_EVERY_BATCHES = int(os.environ.get("LOG_EVERY_BATCHES", "200"))
 
 # Entity markers
@@ -105,7 +98,7 @@ CONTEXT_WINDOW = int(os.environ.get("CONTEXT_WINDOW", "20"))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Section definitions (from index_qdrant_meanpool.py)
+# Section definitions
 # ─────────────────────────────────────────────────────────────────────────────
 
 SECTION_HEADINGS = [
@@ -175,22 +168,6 @@ def get_section_for_span(sections: Dict[str, tuple], start: int, end: int) -> Op
     return None
 
 
-# NOTE: Term augmentation disabled for now - using raw mention text
-# def augment_term_by_section(term: str, section: Optional[str]) -> str:
-#     """Augment term based on section context to align with SNOMED FSN patterns."""
-#     if section == "Allergies:":
-#         return ("Allergy to " + term + " finding").lower().capitalize()
-#     elif section == "Chief Complaint:":
-#         return ("Disorder of " + term).lower().capitalize()
-#     elif section == "Major Surgical or Invasive Procedure:":
-#         return (term + " procedure").lower().capitalize()
-#     elif len(term) <= 4 and term.isupper():
-#         # Keep abbreviations as-is
-#         return term
-#     else:
-#         return term.lower().capitalize()
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
@@ -219,17 +196,12 @@ def clean_mention(text: str) -> Optional[str]:
     return s
 
 
-def wrap_with_markers(term: str) -> str:
-    """Wrap a term with KRISSBERT entity markers."""
-    return f"{ENT_START} {term} {ENT_END}"
-
-
 def extract_context_window(
     text: str,
     start: int,
     end: int,
     window_words: int = 10,
-) -> tuple:
+) -> Tuple[str, str, str]:
     """Extract context window around a mention."""
     if not text or start < 0 or end > len(text):
         return "", "", ""
@@ -247,34 +219,172 @@ def extract_context_window(
     return left_context, mention, right_context
 
 
-def build_krissbert_text(
-    mention: str,
-    left_context: str = "",
-    right_context: str = "",
-) -> str:
-    """Build KRISSBERT-style text with entity markers."""
-    parts = []
-    if left_context:
-        parts.append(left_context)
-    parts.append(f"{ENT_START} {mention} {ENT_END}")
-    if right_context:
-        parts.append(right_context)
-
-    return " ".join(parts)
-
-
 def stable_hash64_id(key: str) -> int:
     h = hashlib.blake2b(key.encode("utf-8"), digest_size=8).digest()
     return int.from_bytes(h, byteorder="big", signed=False)
 
 
-def make_point_id(concept_id: str, term: str, source: str, index_text: Optional[str] = None) -> int:
+def make_point_id(concept_id: str, term: str, source: str, index_key: Optional[str] = None) -> int:
     """Generate stable point ID."""
-    if index_text:
-        key = f"{source}|{concept_id}|{index_text}"
+    if index_key:
+        key = f"{source}|{concept_id}|{index_key}"
     else:
         key = f"{source}|{concept_id}|{term}"
     return stable_hash64_id(key)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# KRISSBERT packing
+# ─────────────────────────────────────────────────────────────────────────────
+
+def pack_krissbert(
+    tokenizer,
+    left_ctx: str,
+    mention: str,
+    right_ctx: str,
+    max_len: int,
+) -> Tuple[List[int], List[int]]:
+    """
+    Pack input as [CLS] left_ctx <ENT> mention </ENT> right_ctx [SEP].
+
+    Tokenizes each part separately, allocates context budget half-left/half-right,
+    reallocates unused budget to the other side, and pads to max_len.
+    """
+    # Tokenize each part separately (no special tokens)
+    left_ids = tokenizer.encode(left_ctx, add_special_tokens=False) if left_ctx else []
+    mention_ids = tokenizer.encode(mention, add_special_tokens=False) if mention else []
+    right_ids = tokenizer.encode(right_ctx, add_special_tokens=False) if right_ctx else []
+
+    # Get marker token IDs
+    ent_s = tokenizer.convert_tokens_to_ids(ENT_START)
+    ent_e = tokenizer.convert_tokens_to_ids(ENT_END)
+
+    # Build core: <ENT> mention </ENT>
+    core = [ent_s] + mention_ids + [ent_e]
+
+    # Reserve space for [CLS] and [SEP]
+    max_ctx = max_len - len(core) - 2
+
+    if max_ctx < 0:
+        # Mention itself is too long; hard-truncate mention tokens but keep markers
+        keep = max_len - 2 - 2  # space for markers + CLS/SEP
+        core = [ent_s] + mention_ids[:max(0, keep)] + [ent_e]
+        max_ctx = 0
+
+    # Start with half/half budget
+    left_budget = max_ctx // 2
+    right_budget = max_ctx - left_budget
+
+    # Reallocate unused budget from short side to long side
+    left_actual = min(len(left_ids), left_budget)
+    right_actual = min(len(right_ids), right_budget)
+
+    left_unused = left_budget - left_actual
+    right_unused = right_budget - right_actual
+
+    # Give unused budget to the other side
+    if left_unused > 0 and len(right_ids) > right_budget:
+        # Left is short, give extra to right
+        right_budget += left_unused
+    if right_unused > 0 and len(left_ids) > left_budget:
+        # Right is short, give extra to left
+        left_budget += right_unused
+
+    # Trim context (left: keep end, right: keep beginning)
+    left_trim = left_ids[-left_budget:] if left_budget > 0 else []
+    right_trim = right_ids[:right_budget] if right_budget > 0 else []
+
+    # Assemble final sequence: [CLS] left_ctx <ENT> mention </ENT> right_ctx [SEP]
+    ids = [tokenizer.cls_token_id] + left_trim + core + right_trim + [tokenizer.sep_token_id]
+    attn = [1] * len(ids)
+
+    # Pad to max_len
+    pad_len = max_len - len(ids)
+    if pad_len > 0:
+        ids += [tokenizer.pad_token_id] * pad_len
+        attn += [0] * pad_len
+
+    # Sanity check: prevent silent bugs from length mismatches
+    assert len(ids) == max_len and len(attn) == max_len, \
+        f"Length mismatch: ids={len(ids)}, attn={len(attn)}, expected={max_len}"
+
+    return ids, attn
+
+
+def pack_krissbert_no_context(
+    tokenizer,
+    mention: str,
+    max_len: int,
+) -> Tuple[List[int], List[int]]:
+    """
+    Pack a mention without context (for dictionary-style entries).
+
+    Format: [CLS] <ENT> mention </ENT> [SEP] [PAD]...
+    """
+    return pack_krissbert(tokenizer, "", mention, "", max_len)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Encoding
+# ─────────────────────────────────────────────────────────────────────────────
+
+@torch.inference_mode()
+def encode_triples_krissbert(
+    tokenizer,
+    model,
+    triples: List[Tuple[str, str, str]],
+    device: str,
+    max_len: int,
+    batch_size: int = 256,
+    show_progress: bool = False,
+) -> np.ndarray:
+    """
+    Encode (left_ctx, mention, right_ctx) triples with entity markers.
+
+    Args:
+        tokenizer: HuggingFace tokenizer
+        model: HuggingFace model
+        triples: List of (left_context, mention, right_context) tuples
+        device: 'cuda' or 'cpu'
+        max_len: Maximum sequence length
+        batch_size: Batch size for encoding
+        show_progress: Whether to show progress bar
+
+    Returns:
+        np.ndarray of shape (len(triples), hidden_size)
+    """
+    all_vecs = []
+    use_fp16 = device == "cuda"
+
+    iterator = range(0, len(triples), batch_size)
+    if show_progress:
+        iterator = tqdm(iterator, desc="Encoding (KRISSBERT packing)")
+
+    for i in iterator:
+        batch_triples = triples[i:i + batch_size]
+
+        packed = [pack_krissbert(tokenizer, l, m, r, max_len) for l, m, r in batch_triples]
+        ids_list, attn_list = zip(*packed)
+
+        # Convert to tensors
+        input_ids = torch.tensor(ids_list, dtype=torch.long, device=device)
+        attention_mask = torch.tensor(attn_list, dtype=torch.long, device=device)
+
+        # Forward pass with optional fp16
+        with torch.autocast(device_type="cuda", enabled=use_fp16):
+            out = model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                token_type_ids=torch.zeros_like(input_ids),
+            )
+
+        # CLS pooling + normalization
+        cls = out.last_hidden_state[:, 0, :].float()
+        cls = F.normalize(cls, p=2, dim=1)
+
+        all_vecs.append(cls.cpu().numpy().astype(np.float32))
+
+    return np.vstack(all_vecs)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -292,26 +402,21 @@ def load_snomed_terms() -> pd.DataFrame:
     df = df[(df["concept_id"].notna()) & (df["term"].notna())].copy()
     df["source"] = "snomed"
     df["section"] = None
+    # For SNOMED terms: no context
+    df["left_ctx"] = ""
+    df["right_ctx"] = ""
 
     print(f"Loaded {len(df):,} SNOMED terms")
-    return df[["concept_id", "term", "semantic_tag", "source", "section"]]
+    return df[["concept_id", "term", "semantic_tag", "source", "section", "left_ctx", "right_ctx"]]
 
 
-def load_train_mentions_with_context_v2(context_window: int = 10) -> pd.DataFrame:
-    """
-    Load training mentions WITH context (prototypes) - VERSION 2.
-
-    Improvements:
-    - Extracts section for each mention
-    - Filters out mentions from noisy sections
-    - Augments terms based on section context
-    - Stores section info for payload
-
-    Returns DataFrame with columns: concept_id, term, index_text, semantic_tag, source, section
-    """
+def load_train_mentions_with_context(context_window: int = 20) -> pd.DataFrame:
+    """Load training mentions with surrounding context for prototype indexing."""
     if not TRAIN_ANN_PATH.exists() or not TRAIN_NOTES_PATH.exists():
         print(f"Training files not found, skipping train mentions")
-        return pd.DataFrame(columns=["concept_id", "term", "index_text", "semantic_tag", "source", "section"])
+        return pd.DataFrame(columns=[
+            "concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"
+        ])
 
     ann = pd.read_csv(TRAIN_ANN_PATH, dtype={"note_id": str, "concept_id": str})
     notes = pd.read_csv(TRAIN_NOTES_PATH, dtype={"note_id": str, "text": str})
@@ -353,32 +458,26 @@ def load_train_mentions_with_context_v2(context_window: int = 10) -> pd.DataFram
             if not mention_clean:
                 return None, None, None, None
 
-            # NOTE: Term augmentation disabled - using raw mention text
-            # augmented_term = augment_term_by_section(mention_clean, section)
-            term_to_index = mention_clean  # Use raw mention without augmentation
-
             # Check if this is a NO_CONTEXT section
             if section in NO_CONTEXT_SECTIONS:
                 # Use term only, no surrounding context
-                index_text = wrap_with_markers(term_to_index)
+                return mention_clean, "", "", section
             else:
                 # Extract context
                 left_ctx, _, right_ctx = extract_context_window(txt, s, e, context_window)
-                # Build KRISSBERT-style text with context
-                index_text = build_krissbert_text(term_to_index, left_ctx, right_ctx)
+                return mention_clean, left_ctx, right_ctx, section
 
-            return mention_clean, term_to_index, index_text, section
         except Exception:
             return None, None, None, None
 
-    print("Processing mentions with section filtering (augmentation disabled)...")
+    print("Processing mentions with section filtering...")
     results = merged.apply(extract_mention_with_context_and_section, axis=1, result_type="expand")
-    merged["raw_term"] = results[0]
-    merged["term"] = results[1]  # raw mention (augmentation disabled)
-    merged["index_text"] = results[2]
+    merged["term"] = results[0]
+    merged["left_ctx"] = results[1]
+    merged["right_ctx"] = results[2]
     merged["section"] = results[3]
 
-    merged = merged[merged["term"].notna() & merged["index_text"].notna()].copy()
+    merged = merged[merged["term"].notna()].copy()
 
     # Filter out noisy sections
     total_before = len(merged)
@@ -387,27 +486,32 @@ def load_train_mentions_with_context_v2(context_window: int = 10) -> pd.DataFram
     print(f"Filtered out {noisy_count:,} mentions from noisy sections ({total_before:,} -> {len(merged):,})")
 
     # Count NO_CONTEXT sections
-    no_ctx_count = merged["section"].isin(NO_CONTEXT_SECTIONS).sum()
-    print(f"Mentions in NO_CONTEXT sections (term only, no surrounding context): {no_ctx_count:,}")
+    no_ctx_count = (merged["left_ctx"] == "").sum()
+    print(f"Mentions without context (NO_CONTEXT sections): {no_ctx_count:,}")
 
     # Log section distribution
     section_counts = merged["section"].value_counts(dropna=False)
     print(f"Section distribution (top 10):\n{section_counts.head(10)}")
 
-    # Deduplicate
-    out = merged[["concept_id", "term", "index_text", "section"]].drop_duplicates(subset=["concept_id", "index_text"])
+    # Deduplicate by concept_id + term + context
+    merged["dedup_key"] = merged["concept_id"] + "|" + merged["term"] + "|" + merged["left_ctx"] + "|" + merged["right_ctx"]
+    out = merged.drop_duplicates(subset=["dedup_key"]).copy()
+    out = out.drop(columns=["dedup_key"])
+
     out["source"] = "train_prototype"
     out["semantic_tag"] = None
 
-    print(f"Loaded {len(out):,} training prototypes (with context window={context_window}, section filtering)")
-    return out[["concept_id", "term", "index_text", "semantic_tag", "source", "section"]]
+    print(f"Loaded {len(out):,} training prototypes (context window={context_window})")
+    return out[["concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"]]
 
 
 def load_athena_synonyms(snomed_concept_ids: Set[str]) -> pd.DataFrame:
     """Load OMOP/Athena synonyms that map to SNOMED concepts."""
     if not ATHENA_CONCEPT_PATH.exists() or not ATHENA_RELATIONSHIP_PATH.exists():
         print(f"Athena files not found, skipping OMOP synonyms")
-        return pd.DataFrame(columns=["concept_id", "term", "semantic_tag", "source", "section"])
+        return pd.DataFrame(columns=[
+            "concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"
+        ])
 
     print(f"Loading Athena CONCEPT.csv...")
     concepts = pd.read_csv(
@@ -456,9 +560,11 @@ def load_athena_synonyms(snomed_concept_ids: Set[str]) -> pd.DataFrame:
     athena_syns["source"] = "athena_omop"
     athena_syns["semantic_tag"] = None
     athena_syns["section"] = None
+    athena_syns["left_ctx"] = ""
+    athena_syns["right_ctx"] = ""
 
     print(f"Loaded {len(athena_syns):,} Athena/OMOP synonyms")
-    return athena_syns[["concept_id", "term", "semantic_tag", "source", "section"]]
+    return athena_syns[["concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"]]
 
 
 def is_fsn_pattern(term: str) -> bool:
@@ -565,21 +671,11 @@ def generate_ontology_pseudosentences_for_terms(
     source_name: str = "snomed_ontology",
     max_sentences_per_concept: int = 10,
 ) -> pd.DataFrame:
-    """
-    Generate ontology-derived pseudo-sentences for a set of terms.
-    Can be used for both SNOMED terms and OMOP synonyms.
-
-    Args:
-        terms_df: DataFrame with concept_id, term columns
-        rels: Relationships DataFrame from load_snomed_rf2_data()
-        desc_lookup: Term lookup dict from load_snomed_rf2_data()
-        text_defs: Text definitions from load_snomed_rf2_data()
-        concept_id_to_tag: Concept ID to semantic tag mapping
-        source_name: Source identifier for generated entries
-        max_sentences_per_concept: Max pseudo-sentences per concept-term pair
-    """
+    """Generate pseudo-sentences from SNOMED relationships and definitions."""
     if rels is None or len(rels) == 0:
-        return pd.DataFrame(columns=["concept_id", "term", "index_text", "semantic_tag", "source", "section"])
+        return pd.DataFrame(columns=[
+            "concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"
+        ])
 
     rel_groups = rels.groupby("sourceId")
     pseudo_sentences = []
@@ -595,12 +691,15 @@ def generate_ontology_pseudosentences_for_terms(
         tag_part = f" ({semantic_tag})" if semantic_tag else ""
 
         if concept_id not in rel_groups.groups:
-            # No relationships for this concept, create simple entry with definition if available
             if concept_id in text_defs:
-                sentence = f"Definition of {ENT_START} {term} {ENT_END}: {text_defs[concept_id]}"
                 pseudo_sentences.append({
-                    "concept_id": concept_id, "term": term, "index_text": sentence,
-                    "semantic_tag": semantic_tag, "source": source_name, "section": None,
+                    "concept_id": concept_id,
+                    "term": term,
+                    "left_ctx": "Definition of",
+                    "right_ctx": f": {text_defs[concept_id]}",
+                    "semantic_tag": semantic_tag,
+                    "source": source_name,
+                    "section": None,
                 })
             continue
 
@@ -626,21 +725,31 @@ def generate_ontology_pseudosentences_for_terms(
                 if dest_term not in rel_info[type_name]:
                     rel_info[type_name].append(dest_term)
 
-        concept_sentences = []
+        concept_entries = []
 
+        # Definition entry
         if concept_id in text_defs:
-            sentence = f"Definition of {ENT_START} {term} {ENT_END}: {text_defs[concept_id]}"
-            concept_sentences.append(sentence)
+            concept_entries.append({
+                "left_ctx": "Definition of",
+                "right_ctx": f": {text_defs[concept_id]}",
+            })
 
+        # Parent (Is-a) entries
         for parent_term in parents[:3]:
-            sentence = f"A {ENT_START} {term} {ENT_END}{tag_part} is a type of {parent_term}."
-            concept_sentences.append(sentence)
+            concept_entries.append({
+                "left_ctx": "A",
+                "right_ctx": f"{tag_part} is a type of {parent_term}.",
+            })
 
+        # Relationship entries
         for rel_name, values in rel_info.items():
             for value in values[:2]:
-                sentence = f"{ENT_START} {term} {ENT_END}. {rel_name}: {value}."
-                concept_sentences.append(sentence)
+                concept_entries.append({
+                    "left_ctx": "",
+                    "right_ctx": f". {rel_name}: {value}.",
+                })
 
+        # Combined entry
         if parents and rel_info:
             parent_str = parents[0]
             key_rels = []
@@ -649,251 +758,29 @@ def generate_ontology_pseudosentences_for_terms(
                     key_rels.append(f"{rel_name.lower()}: {rel_info[rel_name][0]}")
             if key_rels:
                 rel_str = ", ".join(key_rels[:3])
-                sentence = f"{ENT_START} {term} {ENT_END} is a {parent_str} with {rel_str}."
-                concept_sentences.append(sentence)
+                concept_entries.append({
+                    "left_ctx": "",
+                    "right_ctx": f" is a {parent_str} with {rel_str}.",
+                })
 
-        for sentence in concept_sentences[:max_sentences_per_concept]:
+        for entry in concept_entries[:max_sentences_per_concept]:
             pseudo_sentences.append({
-                "concept_id": concept_id, "term": term, "index_text": sentence,
-                "semantic_tag": semantic_tag, "source": source_name, "section": None,
+                "concept_id": concept_id,
+                "term": term,
+                "left_ctx": entry["left_ctx"],
+                "right_ctx": entry["right_ctx"],
+                "semantic_tag": semantic_tag,
+                "source": source_name,
+                "section": None,
             })
 
     out = pd.DataFrame(pseudo_sentences)
     if len(out) > 0:
-        out = out.drop_duplicates(subset=["concept_id", "index_text"])
+        out["dedup_key"] = out["concept_id"] + "|" + out["term"] + "|" + out["left_ctx"] + "|" + out["right_ctx"]
+        out = out.drop_duplicates(subset=["dedup_key"]).drop(columns=["dedup_key"])
 
     print(f"Generated {len(out):,} {source_name} pseudo-sentences")
     return out
-
-
-def load_snomed_ontology_pseudosentences(
-    concept_id_to_term: dict,
-    concept_id_to_tag: dict,
-    max_sentences_per_concept: int = 10,
-) -> pd.DataFrame:
-    """Generate ontology-derived pseudo-sentences from SNOMED RF2 relationships."""
-    if not SNOMED_REL_PATH.exists() or not SNOMED_DESC_PATH.exists():
-        print(f"SNOMED RF2 files not found, skipping ontology pseudo-sentences")
-        return pd.DataFrame(columns=["concept_id", "term", "index_text", "semantic_tag", "source", "section"])
-
-    FSN_TYPE = "900000000000003001"
-    SYN_TYPE = "900000000000013009"
-    INFERRED_TYPE = "900000000000011006"
-
-    print(f"Loading SNOMED RF2 relationships...")
-    rels = pd.read_csv(
-        SNOMED_REL_PATH,
-        sep="\t",
-        usecols=["sourceId", "destinationId", "typeId", "active", "characteristicTypeId"],
-        dtype=str,
-        keep_default_na=False,
-    )
-    rels = rels[rels["active"] == "1"].copy()
-    rels = rels[rels["characteristicTypeId"] == INFERRED_TYPE].copy()
-
-    print(f"Loading SNOMED RF2 descriptions...")
-    descs = pd.read_csv(
-        SNOMED_DESC_PATH,
-        sep="\t",
-        usecols=["conceptId", "term", "typeId", "active"],
-        dtype=str,
-        keep_default_na=False,
-    )
-    descs = descs[descs["active"] == "1"].copy()
-    descs = descs[descs["term"].str.strip() != ""].copy()
-    descs = descs[descs["typeId"].isin([FSN_TYPE, SYN_TYPE])].copy()
-
-    # Load TextDefinitions
-    text_defs = {}
-    if SNOMED_DEF_PATH.exists():
-        print(f"Loading SNOMED RF2 TextDefinitions...")
-        defs = pd.read_csv(
-            SNOMED_DEF_PATH,
-            sep="\t",
-            usecols=["conceptId", "term", "active"],
-            dtype=str,
-            keep_default_na=False,
-        )
-        defs = defs[defs["active"] == "1"].copy()
-        defs = defs[defs["term"].str.strip() != ""].copy()
-        for _, row in defs.iterrows():
-            cid = row["conceptId"]
-            if cid not in text_defs:
-                definition = str(row["term"]).strip()
-                if len(definition) > 300:
-                    definition = definition[:297] + "..."
-                text_defs[cid] = definition
-        print(f"Loaded {len(text_defs):,} TextDefinitions")
-
-    # Build term lookup
-    desc_lookup = {}
-    for _, row in descs[descs["typeId"] == FSN_TYPE].iterrows():
-        cid = row["conceptId"]
-        term = str(row["term"])
-        term = re.sub(r"\s*\([^)]+\)$", "", term).strip()
-        if term:
-            desc_lookup[cid] = term
-
-    for _, row in descs[descs["typeId"] == SYN_TYPE].iterrows():
-        cid = row["conceptId"]
-        term = str(row["term"]).strip()
-        if is_fsn_pattern(term):
-            continue
-        if len(term) > 100:
-            continue
-        if term:
-            desc_lookup[cid] = term
-
-    for cid, term in concept_id_to_term.items():
-        if cid not in desc_lookup:
-            desc_lookup[cid] = term
-
-    rels = rels[rels["typeId"].isin(RELATIONSHIP_TYPES.keys())].copy()
-    print(f"Filtered to {len(rels):,} inferred relationships of interest")
-
-    rel_groups = rels.groupby("sourceId")
-    concepts_with_rels = set(rel_groups.groups.keys())
-
-    pseudo_sentences = []
-
-    for concept_id, group in rel_groups:
-        if concept_id not in concept_id_to_term:
-            continue
-
-        term = desc_lookup.get(concept_id, concept_id_to_term[concept_id])
-        semantic_tag = concept_id_to_tag.get(concept_id)
-
-        rel_info = {}
-        parents = []
-
-        for _, rel in group.iterrows():
-            type_id = rel["typeId"]
-            dest_id = rel["destinationId"]
-            type_name = RELATIONSHIP_TYPES.get(type_id)
-            dest_term = desc_lookup.get(dest_id)
-
-            if not dest_term or not type_name:
-                continue
-
-            if type_id == "116680003":
-                if dest_term not in parents:
-                    parents.append(dest_term)
-            else:
-                if type_name not in rel_info:
-                    rel_info[type_name] = []
-                if dest_term not in rel_info[type_name]:
-                    rel_info[type_name].append(dest_term)
-
-        concept_sentences = []
-        tag_part = f" ({semantic_tag})" if semantic_tag else ""
-
-        if concept_id in text_defs:
-            sentence = f"Definition of {ENT_START} {term} {ENT_END}: {text_defs[concept_id]}"
-            concept_sentences.append(sentence)
-
-        for parent_term in parents[:3]:
-            sentence = f"A {ENT_START} {term} {ENT_END}{tag_part} is a type of {parent_term}."
-            concept_sentences.append(sentence)
-
-        for rel_name, values in rel_info.items():
-            for value in values[:2]:
-                sentence = f"{ENT_START} {term} {ENT_END}. {rel_name}: {value}."
-                concept_sentences.append(sentence)
-
-        if parents and rel_info:
-            parent_str = parents[0]
-            key_rels = []
-            for rel_name in ["Finding site", "Associated morphology", "Causative agent", "Method"]:
-                if rel_name in rel_info:
-                    key_rels.append(f"{rel_name.lower()}: {rel_info[rel_name][0]}")
-
-            if key_rels:
-                rel_str = ", ".join(key_rels[:3])
-                sentence = f"{ENT_START} {term} {ENT_END} is a {parent_str} with {rel_str}."
-                concept_sentences.append(sentence)
-
-        for sentence in concept_sentences[:max_sentences_per_concept]:
-            pseudo_sentences.append({
-                "concept_id": concept_id,
-                "term": term,
-                "index_text": sentence,
-                "semantic_tag": semantic_tag,
-                "source": "snomed_ontology",
-                "section": None,
-            })
-
-    concepts_without_rels = set(concept_id_to_term.keys()) - concepts_with_rels
-    fallback_count = 0
-    for concept_id in concepts_without_rels:
-        term = desc_lookup.get(concept_id, concept_id_to_term[concept_id])
-        semantic_tag = concept_id_to_tag.get(concept_id)
-        tag_part = f" ({semantic_tag})" if semantic_tag else ""
-
-        if concept_id in text_defs:
-            sentence = f"Definition of {ENT_START} {term} {ENT_END}: {text_defs[concept_id]}"
-            pseudo_sentences.append({
-                "concept_id": concept_id,
-                "term": term,
-                "index_text": sentence,
-                "semantic_tag": semantic_tag,
-                "source": "snomed_ontology",
-                "section": None,
-            })
-            fallback_count += 1
-        else:
-            sentence = f"Concept {ENT_START} {term} {ENT_END}{tag_part}."
-            pseudo_sentences.append({
-                "concept_id": concept_id,
-                "term": term,
-                "index_text": sentence,
-                "semantic_tag": semantic_tag,
-                "source": "snomed_ontology",
-                "section": None,
-            })
-            fallback_count += 1
-
-    out = pd.DataFrame(pseudo_sentences)
-    if len(out) > 0:
-        out = out.drop_duplicates(subset=["concept_id", "index_text"])
-
-    print(f"Generated {len(out):,} ontology pseudo-sentences (max {max_sentences_per_concept}/concept, {fallback_count:,} fallbacks)")
-    return out
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Encoding
-# ─────────────────────────────────────────────────────────────────────────────
-
-def add_entity_markers_to_tokenizer(tokenizer):
-    """Add <ENT> and </ENT> special tokens if not present."""
-    special_tokens = [ENT_START, ENT_END]
-    existing = set(tokenizer.get_vocab().keys())
-    to_add = [t for t in special_tokens if t not in existing]
-
-    if to_add:
-        tokenizer.add_special_tokens({"additional_special_tokens": to_add})
-        print(f"Added special tokens: {to_add}")
-        return True
-    return False
-
-
-@torch.inference_mode()
-def encode_batch_cls_pooling(
-    tokenizer, model, texts: List[str], device: str, max_len: int
-) -> np.ndarray:
-    """Encode texts using CLS token pooling."""
-    batch = tokenizer(
-        texts,
-        padding=True,
-        truncation=True,
-        max_length=max_len,
-        return_tensors="pt",
-    ).to(device)
-
-    out = model(**batch)
-    cls_embeddings = out.last_hidden_state[:, 0, :]
-    emb = F.normalize(cls_embeddings, p=2, dim=1)
-    return emb.cpu().numpy().astype(np.float32)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -948,9 +835,12 @@ def upsert_batch(
             continue
 
         source = norm_optional(row.get("source")) or "snomed"
-        index_text = norm_optional(row.get("index_text"))
+        left_ctx = row.get("left_ctx", "") or ""
+        right_ctx = row.get("right_ctx", "") or ""
 
-        pid = make_point_id(concept_id, term, source, index_text)
+        # Create unique key for point ID
+        index_key = f"{left_ctx}|{term}|{right_ctx}"
+        pid = make_point_id(concept_id, term, source, index_key)
 
         payload = {
             "concept_id": concept_id,
@@ -966,8 +856,11 @@ def upsert_batch(
         if section:
             payload["section"] = section
 
-        if index_text:
-            payload["index_text"] = index_text[:500] if len(index_text) > 500 else index_text
+        # Store context info for debugging
+        if left_ctx:
+            payload["left_ctx"] = left_ctx[:200]
+        if right_ctx:
+            payload["right_ctx"] = right_ctx[:200]
 
         points.append(PointStruct(id=pid, vector=vec.tolist(), payload=payload))
 
@@ -984,18 +877,18 @@ def main():
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
     print("=" * 60)
-    print("KRISSBERT INDEXER V2 (with OMOP ontology context)")
+    print("KRISSBERT INDEXER")
     print("=" * 60)
     print(f"Context window for prototypes: {CONTEXT_WINDOW} words each side")
     print(f"Noisy sections filtered: {len(NOISY_SECTIONS)}")
     print(f"No-context sections: {NO_CONTEXT_SECTIONS}")
+    print(f"Packing: balanced left/right context")
 
     # Load all data sources
     snomed_df = load_snomed_terms()
-    snomed_df["index_text"] = snomed_df["term"].apply(wrap_with_markers)
 
-    # Load training mentions WITH context and section filtering (augmentation disabled)
-    train_df = load_train_mentions_with_context_v2(context_window=CONTEXT_WINDOW)
+    # Load training mentions with context
+    train_df = load_train_mentions_with_context(context_window=CONTEXT_WINDOW)
 
     # Get concept tags from SNOMED for merging
     concept_tags = (
@@ -1016,7 +909,6 @@ def main():
         athena_df = athena_df.drop(columns=["semantic_tag"]).merge(
             concept_tags, on="concept_id", how="left"
         )
-        athena_df["index_text"] = athena_df["term"].apply(wrap_with_markers)
 
     # Load SNOMED RF2 data once for reuse
     rels, desc_lookup, text_defs = load_snomed_rf2_data()
@@ -1055,7 +947,7 @@ def main():
             max_sentences_per_concept=10,
         )
 
-    # Generate ontology pseudo-sentences for OMOP synonyms (NEW!)
+    # Generate ontology pseudo-sentences for OMOP synonyms
     omop_ontology_df = pd.DataFrame()
     if rels is not None and len(athena_df) > 0:
         print("\n--- Generating ontology context for OMOP synonyms ---")
@@ -1063,7 +955,7 @@ def main():
             athena_df[["concept_id", "term"]].drop_duplicates(),
             rels, desc_lookup, text_defs, concept_id_to_tag,
             source_name="athena_omop_ontology",
-            max_sentences_per_concept=5,  # Fewer per term since there are many synonyms
+            max_sentences_per_concept=5,
         )
 
     # Combine all sources
@@ -1076,16 +968,19 @@ def main():
         all_dfs.append(omop_ontology_df)
 
     all_df = pd.concat(all_dfs, ignore_index=True)
-    all_df = all_df.drop_duplicates(subset=["source", "concept_id", "index_text"])
+
+    # Deduplicate
+    all_df["dedup_key"] = all_df["source"] + "|" + all_df["concept_id"] + "|" + all_df["term"] + "|" + all_df["left_ctx"].fillna("") + "|" + all_df["right_ctx"].fillna("")
+    all_df = all_df.drop_duplicates(subset=["dedup_key"]).drop(columns=["dedup_key"])
     all_df = all_df.sort_values(["source", "concept_id", "term"]).reset_index(drop=True)
 
     total = len(all_df)
     print(f"\nTotal entries to index: {total:,}")
-    print(f"  - SNOMED terms:         {len(snomed_df):,} (simple wrapped)")
+    print(f"  - SNOMED terms:         {len(snomed_df):,} (no context)")
     print(f"  - Train prototypes:     {len(train_df):,} (with context, section-filtered)")
-    print(f"  - Athena synonyms:      {len(athena_df):,} (simple wrapped)")
+    print(f"  - Athena synonyms:      {len(athena_df):,} (no context)")
     print(f"  - SNOMED ontology:      {len(snomed_ontology_df):,} (relationship-derived)")
-    print(f"  - OMOP ontology:        {len(omop_ontology_df):,} (relationship-derived, NEW!)")
+    print(f"  - OMOP ontology:        {len(omop_ontology_df):,} (relationship-derived)")
 
     # Load model
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -1095,16 +990,36 @@ def main():
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
     model = AutoModel.from_pretrained(MODEL_NAME).to(device).eval()
 
-    if add_entity_markers_to_tokenizer(tokenizer):
-        model.resize_token_embeddings(len(tokenizer))
-        print(f"Resized embeddings to {len(tokenizer)}")
+    # Verify entity markers are in vocabulary
+    ent_s_id = tokenizer.convert_tokens_to_ids(ENT_START)
+    ent_e_id = tokenizer.convert_tokens_to_ids(ENT_END)
 
-    probe = encode_batch_cls_pooling(
+    if ent_s_id == tokenizer.unk_token_id or ent_e_id == tokenizer.unk_token_id:
+        print(f"WARNING: Entity markers not in vocabulary!")
+        print(f"  {ENT_START} -> {ent_s_id} (unk={tokenizer.unk_token_id})")
+        print(f"  {ENT_END} -> {ent_e_id} (unk={tokenizer.unk_token_id})")
+        print("  Adding special tokens...")
+        tokenizer.add_special_tokens({"additional_special_tokens": [ENT_START, ENT_END]})
+        model.resize_token_embeddings(len(tokenizer))
+    else:
+        print(f"Entity markers verified in vocabulary:")
+        print(f"  {ENT_START} -> {ent_s_id}")
+        print(f"  {ENT_END} -> {ent_e_id}")
+
+    # Build triples for encoding
+    print("\nBuilding (left_ctx, mention, right_ctx) triples...")
+    triples = [
+        (row["left_ctx"] or "", row["term"], row["right_ctx"] or "")
+        for _, row in all_df.iterrows()
+    ]
+
+    # Probe for vector size
+    probe_vecs = encode_triples_krissbert(
         tokenizer, model,
-        [all_df["index_text"].iloc[0]],
-        device, MAX_LEN
+        [triples[0]],
+        device, MAX_LEN, batch_size=1
     )
-    vector_size = probe.shape[1]
+    vector_size = probe_vecs.shape[1]
     print(f"Vector size: {vector_size}")
 
     print(f"\nConnecting to Qdrant: {QDRANT_URL}")
@@ -1114,10 +1029,15 @@ def main():
     print(f"\nIndexing {total:,} entries...")
     start_time = time.time()
 
-    for offset in tqdm(range(0, total, BATCH_SIZE), desc="Indexing"):
-        batch_df = all_df.iloc[offset:offset + BATCH_SIZE]
-        texts_to_encode = batch_df["index_text"].tolist()
-        vectors = encode_batch_cls_pooling(tokenizer, model, texts_to_encode, device, MAX_LEN)
+    # Larger upsert batch for Qdrant (accumulate multiple encode batches)
+    UPSERT_BATCH_SIZE = BATCH_SIZE * 4  # 1024 points per upsert
+
+    for offset in tqdm(range(0, total, UPSERT_BATCH_SIZE), desc="Indexing"):
+        batch_df = all_df.iloc[offset:offset + UPSERT_BATCH_SIZE]
+        batch_triples = triples[offset:offset + UPSERT_BATCH_SIZE]
+        vectors = encode_triples_krissbert(
+            tokenizer, model, batch_triples, device, MAX_LEN, batch_size=BATCH_SIZE
+        )
         upsert_batch(client, vectors, batch_df)
 
     elapsed = time.time() - start_time

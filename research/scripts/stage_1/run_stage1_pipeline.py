@@ -3,9 +3,13 @@
 Stage 1 Pipeline: Span Detection and Preprocessing.
 
 Usage:
-    # Full pipeline mode (default)
+    # Full pipeline mode with default model (GatorTron)
     python run_stage1_pipeline.py
     python run_stage1_pipeline.py --output path/to/output.csv
+
+    # Choose NER model: gliner, gatortron, or bioclinicalbert
+    python run_stage1_pipeline.py --ner-model gliner
+    python run_stage1_pipeline.py --ner-model bioclinicalbert
 
     # Text mode - extract entities from text using GLiNER only
     python run_stage1_pipeline.py --text "Patient has chest pain and fever"
@@ -27,14 +31,39 @@ PROJECT_BASE = Path(__file__).parent.parent.parent.parent  # research/scripts/st
 
 DATA_DIR = PROJECT_BASE / "research" / "data"
 TRAIN_NOTES = DATA_DIR / "mimic-iv_notes_training_set.csv"
-TRAIN_ANN = DATA_DIR / "train_annotations.csv"
+TRAIN_ANN_CLEANED = DATA_DIR / "train_annotations_cleaned.csv"
 TEST_NOTES = DATA_DIR / "mimic-iv_notes_test_set.csv"
-TEST_ANN = DATA_DIR / "test_annotations.csv"
+TEST_ANN_CLEANED = DATA_DIR / "test_annotations_cleaned.csv"
 
 OUTPUT_DIR = PROJECT_BASE / "research" / "results" / "stage1_output"
-MODEL_PREDICTIONS = OUTPUT_DIR / "model_test_predictions.csv"
 DICT_TEST_PREDICTIONS = OUTPUT_DIR / "dictionary_test_predictions.csv"
 DICT_TRAIN_PREDICTIONS = OUTPUT_DIR / "dictionary_train_predictions.csv"
+
+
+def ensure_cleaned_annotations():
+    """Run clean_annotations.py if cleaned annotation files don't exist."""
+    if TRAIN_ANN_CLEANED.exists() and TEST_ANN_CLEANED.exists():
+        print("Cleaned annotations already exist.")
+        return True
+
+    if not TRAIN_ANN_CLEANED.exists():
+        print(f"Missing: {TRAIN_ANN_CLEANED}")
+    if not TEST_ANN_CLEANED.exists():
+        print(f"Missing: {TEST_ANN_CLEANED}")
+
+    clean_script = STAGE1_DIR / "clean_annotations.py"
+    if not clean_script.exists():
+        print(f"ERROR: {clean_script} not found")
+        return False
+
+    print("\nRunning clean_annotations.py...")
+    result = subprocess.run(["python", str(clean_script)], capture_output=False)
+
+    if result.returncode != 0:
+        print("ERROR: Failed to clean annotations")
+        return False
+
+    return True
 
 
 def run_cmd(cmd: list, desc: str):
@@ -48,7 +77,7 @@ def run_cmd(cmd: list, desc: str):
 
 
 def generate_aho_predictions(output_path: Path, eval_notes: Path, is_train: bool = False):
-    spotter = STAGE1_DIR / "ahocorasick_spotter.py"
+    spotter = STAGE1_DIR / "Rule_based" / "ahocorasick_spotter.py"
     if not spotter.exists():
         print(f"ERROR: {spotter} not found")
         return False
@@ -59,7 +88,7 @@ def generate_aho_predictions(output_path: Path, eval_notes: Path, is_train: bool
     cmd = [
         "python", str(spotter),
         "--train-notes", str(TRAIN_NOTES),
-        "--train-ann", str(TRAIN_ANN),
+        "--train-ann", str(TRAIN_ANN_CLEANED),
         "--output-dir", str(temp_dir),
         "--min-length", "2",
     ]
@@ -86,34 +115,160 @@ def generate_aho_predictions(output_path: Path, eval_notes: Path, is_train: bool
     return False
 
 
-# Default local model path
-GLINER_MODEL_DIR = PROJECT_BASE / "research" / "models" / "gliner_model_output2" / "final_model"
-ENTITY_TYPES_PATH = GLINER_MODEL_DIR / "entity_types.json"
+# Model configurations
+MODELS_DIR = PROJECT_BASE / "research" / "models"
 
-# HuggingFace model ID (fallback if local not found)
-GLINER_HF_MODEL = "snomedproject/snomed-gliner"
+MODEL_CONFIG = {
+    "gliner": {
+        "local_path": MODELS_DIR / "gliner" / "final_model",
+        "hf_model": "snomedproject/snomed-gliner",
+        "inference_script": STAGE1_DIR / "Gliner" / "gliner_inference.py",
+        "trainer_script": STAGE1_DIR / "Gliner" / "gliner_trainer.py",
+    },
+    "gatortron": {
+        "local_path": MODELS_DIR / "gatortron_lora" / "final_model",
+        "hf_model": "snomedproject/gatortron-large_lora",
+        "inference_script": STAGE1_DIR / "gatortron_lora" / "gatortron_inference.py",
+        "trainer_script": STAGE1_DIR / "gatortron_lora" / "gatortron_trainer.py",
+    },
+    "bioclinicalbert": {
+        "local_path": MODELS_DIR / "bioclinicalbert",
+        "hf_model": None,
+        "inference_script": STAGE1_DIR / "bioclinicalbert" / "bioclinicalbert_inference.py",
+        "trainer_script": STAGE1_DIR / "bioclinicalbert" / "bioclinicalbert_trainer.py",
+    },
+}
 
-# Default entity types
+DEFAULT_NER_MODEL = "gatortron"
 DEFAULT_ENTITY_TYPES = ["Body structure", "Clinical finding", "Procedure"]
 
 
-def resolve_model(model_arg: str = None) -> str:
-    """Resolve GLiNER model - supports local path or HuggingFace ID."""
+def check_hf_model_available(hf_model: str) -> bool:
+    """Check if HuggingFace model is accessible."""
+    if not hf_model:
+        return False
+    try:
+        from huggingface_hub import list_repo_files
+        list_repo_files(hf_model, token=True)
+        return True
+    except Exception:
+        return False
+
+
+def ensure_preprocess_data() -> bool:
+    """Ensure SNOMED concept mappings exist for training."""
+    preprocess_dir = DATA_DIR / "preprocess_data"
+    required_files = ["proc_sctid_syn.json", "find_sctid_syn.json", "body_sctid_syn.json"]
+
+    missing = [f for f in required_files if not (preprocess_dir / f).exists()]
+
+    if not missing:
+        print("SNOMED concept mappings already exist.")
+        return True
+
+    print(f"\nMissing SNOMED concept mappings: {missing}")
+    print("Running data.py to generate them...")
+
+    data_script = STAGE1_DIR / "data.py"
+    if not data_script.exists():
+        print(f"ERROR: {data_script} not found")
+        return False
+
+    result = subprocess.run(["python", str(data_script)], capture_output=False)
+
+    if result.returncode != 0:
+        print("ERROR: Failed to generate SNOMED concept mappings")
+        return False
+
+    # Verify files were created
+    still_missing = [f for f in required_files if not (preprocess_dir / f).exists()]
+    if still_missing:
+        print(f"ERROR: Still missing files: {still_missing}")
+        return False
+
+    return True
+
+
+def run_training(ner_model: str) -> bool:
+    """Run training for the specified model."""
+    config = MODEL_CONFIG[ner_model]
+    trainer_script = config.get("trainer_script")
+
+    if not trainer_script or not trainer_script.exists():
+        print(f"ERROR: Trainer script not found: {trainer_script}")
+        return False
+
+    # Ensure prerequisites for training
+    print("\n" + "#"*60)
+    print("# TRAINING PREREQUISITES")
+    print("#"*60)
+
+    if not ensure_cleaned_annotations():
+        print("ERROR: Could not prepare cleaned annotations for training")
+        return False
+
+    if not ensure_preprocess_data():
+        print("ERROR: Could not prepare SNOMED concept mappings for training")
+        return False
+
+    print(f"\n{'='*60}")
+    print(f"TRAINING {ner_model.upper()} MODEL")
+    print(f"{'='*60}")
+    print(f"Trainer: {trainer_script}")
+    print(f"Output: {config['local_path']}")
+    print()
+
+    result = subprocess.run(["python", str(trainer_script)], capture_output=False)
+
+    if result.returncode != 0:
+        print(f"ERROR: Training failed for {ner_model}")
+        return False
+
+    return config["local_path"].exists()
+
+
+def resolve_model(ner_model: str, model_arg: str = None) -> str:
+    """Resolve model path - checks local, then HuggingFace, then offers training."""
     if model_arg:
         return model_arg
-    if GLINER_MODEL_DIR.exists():
-        return str(GLINER_MODEL_DIR)
-    return GLINER_HF_MODEL
+
+    config = MODEL_CONFIG[ner_model]
+
+    # 1. Check local path first
+    if config["local_path"].exists():
+        print(f"Found local model: {config['local_path']}")
+        return str(config["local_path"])
+
+    # 2. Check HuggingFace
+    if config["hf_model"] and check_hf_model_available(config["hf_model"]):
+        print(f"Found HuggingFace model: {config['hf_model']}")
+        return config["hf_model"]
+
+    # 3. No model found - ask user if they want to train
+    print(f"\nNo model found for {ner_model}:")
+    print(f"  Local: {config['local_path']} (not found)")
+    if config["hf_model"]:
+        print(f"  HuggingFace: {config['hf_model']} (not accessible)")
+    else:
+        print(f"  HuggingFace: (not configured)")
+
+    response = input(f"\nWould you like to train the {ner_model} model? [y/N]: ").strip().lower()
+
+    if response in ("y", "yes"):
+        if run_training(ner_model):
+            return str(config["local_path"])
+        else:
+            raise ValueError(f"Training failed for {ner_model}")
+    else:
+        raise ValueError(f"Model not found for {ner_model}. Run training first or provide --model path.")
 
 
 def load_entity_types(model_id: str) -> list:
     """Load entity types from local path, HuggingFace, or use defaults."""
-    # Try local path
     local_path = Path(model_id)
     if local_path.exists() and (local_path / "entity_types.json").exists():
         with open(local_path / "entity_types.json") as f:
             return json.load(f)
-    # Try HuggingFace
     try:
         from huggingface_hub import hf_hub_download
         path = hf_hub_download(repo_id=model_id, filename="entity_types.json")
@@ -129,17 +284,11 @@ def run_text_mode(text: str, threshold: float = 0.5, model: str = None):
     from gliner import GLiNER
 
     # Import helpers from gliner_inference
-    sys.path.insert(0, str(STAGE1_DIR))
-    from gliner_inference import (
-        extract_mentions_from_text,
-        chunk_text_char_windows,
-        snap_span,
-        prune_overlapping_spans,
-        normalize_mention,
-    )
+    sys.path.insert(0, str(STAGE1_DIR / "Gliner"))
+    from gliner_inference import extract_mentions_from_text
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model_id = resolve_model(model)
+    model_id = resolve_model("gliner", model)
 
     print(f"\n{'='*60}")
     print("TEXT MODE - GLiNER Entity Extraction")
@@ -187,26 +336,53 @@ def run_text_mode(text: str, threshold: float = 0.5, model: str = None):
     return mentions
 
 
-def run_gliner_inference(output_path: Path, notes_path: Path, model: str = None) -> bool:
-    inference_script = STAGE1_DIR / "gliner_inference.py"
+def run_ner_inference(
+    output_path: Path,
+    notes_path: Path,
+    ner_model: str = "gliner",
+    model_override: str = None
+) -> bool:
+    """Run NER inference using the specified model."""
+    config = MODEL_CONFIG[ner_model]
+    inference_script = config["inference_script"]
+
     if not inference_script.exists():
         print(f"ERROR: Inference script not found: {inference_script}")
         return False
 
-    model_id = resolve_model(model)
-    print(f"\nRunning GLiNER inference with model: {model_id}")
+    model_id = resolve_model(ner_model, model_override)
+    print(f"\nRunning {ner_model.upper()} inference with model: {model_id}")
 
-    cmd = [
-        "python", str(inference_script),
-        "--notes", str(notes_path),
-        "--output", str(output_path),
-        "--model", model_id,
-    ]
+    # Build command based on model type (different CLI interfaces)
+    if ner_model == "gliner":
+        cmd = [
+            "python", str(inference_script),
+            "--notes", str(notes_path),
+            "--output", str(output_path),
+            "--model", model_id,
+        ]
+    elif ner_model == "gatortron":
+        cmd = [
+            "python", str(inference_script),
+            "--input", str(notes_path),
+            "--output", str(output_path),
+            "--model", model_id,
+        ]
+    elif ner_model == "bioclinicalbert":
+        cmd = [
+            "python", str(inference_script),
+            "--input", str(notes_path),
+            "--output", str(output_path),
+            "--model_dir", model_id,
+        ]
+    else:
+        print(f"ERROR: Unknown NER model: {ner_model}")
+        return False
 
     result = subprocess.run(cmd, capture_output=False)
 
     if result.returncode != 0:
-        print("ERROR: GLiNER inference failed")
+        print(f"ERROR: {ner_model.upper()} inference failed")
         return False
 
     if output_path.exists():
@@ -224,8 +400,14 @@ def main():
     parser.add_argument("--text", help="Extract entities from text (uses GLiNER only)")
     parser.add_argument("--threshold", type=float, default=0.5, help="GLiNER threshold for text mode")
     parser.add_argument(
+        "--ner-model",
+        choices=["gliner", "gatortron", "bioclinicalbert"],
+        default=DEFAULT_NER_MODEL,
+        help="NER model to use for span detection (default: gatortron)"
+    )
+    parser.add_argument(
         "--model", "-m",
-        help=f"GLiNER model path or HuggingFace ID (default: {GLINER_HF_MODEL})"
+        help="Override model path or HuggingFace ID"
     )
     args = parser.parse_args()
 
@@ -239,12 +421,20 @@ def main():
     print("# STAGE 1: SPAN DETECTION PIPELINE")
     print("#"*70)
 
+    # Prerequisite: Ensure cleaned annotations exist
+    print("\n" + "#"*70)
+    print("# PREREQUISITE: Cleaned Annotations")
+    print("#"*70)
+    if not ensure_cleaned_annotations():
+        print("ERROR: Could not prepare cleaned annotations")
+        sys.exit(1)
+
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    model_path = MODEL_PREDICTIONS
+    model_path = OUTPUT_DIR / f"{args.ner_model}_test_predictions.csv"
     dict_test_path = DICT_TEST_PREDICTIONS
     dict_train_path = DICT_TRAIN_PREDICTIONS
-    output_path = Path(args.output) if args.output else OUTPUT_DIR / "stage1_predictions.csv"
+    output_path = Path(args.output) if args.output else OUTPUT_DIR / f"merged_dict_{args.ner_model}.csv"
 
     # Step 0: Generate predictions if missing
     print("\n" + "#"*70)
@@ -254,8 +444,8 @@ def main():
     if model_path.exists():
         print(f"Model predictions: {model_path}")
     else:
-        print("\nModel predictions not found, generating...")
-        if not run_gliner_inference(model_path, TEST_NOTES, args.model):
+        print(f"\nModel predictions not found, generating with {args.ner_model}...")
+        if not run_ner_inference(model_path, TEST_NOTES, args.ner_model, args.model):
             print("ERROR: Could not generate model predictions")
             sys.exit(1)
 
@@ -292,7 +482,6 @@ def main():
             "--notes", str(TEST_NOTES),
             "--out_kept", str(model_cleaned),
             "--out_dropped", str(temp_dir / "model_dropped.csv"),
-            "--gold", str(TEST_ANN),
         ], "Preprocess model predictions")
 
         # Step 2: Preprocess Dictionary Test
@@ -308,7 +497,6 @@ def main():
             "--notes", str(TEST_NOTES),
             "--out_kept", str(dict_cleaned),
             "--out_dropped", str(temp_dir / "dict_dropped.csv"),
-            "--gold", str(TEST_ANN),
         ], "Preprocess dictionary test")
 
         # Step 3: Filter Dictionary by Training Precision
@@ -324,15 +512,14 @@ def main():
             "--notes", str(TRAIN_NOTES),
             "--out_kept", str(train_cleaned),
             "--out_dropped", str(temp_dir / "train_dropped.csv"),
-            "--gold", str(TRAIN_ANN),
         ], "Preprocess dictionary train")
 
         dict_filtered = temp_dir / "dict_filtered.csv"
 
         run_cmd([
-            "python", str(STAGE1_DIR / "generate_blacklist.py"),
+            "python", str(STAGE1_DIR / "Rule_based" / "generate_blacklist.py"),
             "--train_pred", str(train_cleaned),
-            "--train_gold", str(TRAIN_ANN),
+            "--train_gold", str(TRAIN_ANN_CLEANED),
             "--test_pred", str(dict_cleaned),
             "--out", str(dict_filtered),
             "--precision_threshold", str(args.precision_threshold),

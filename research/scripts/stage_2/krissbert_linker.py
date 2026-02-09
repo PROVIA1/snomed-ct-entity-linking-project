@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
 """
-KRISSBERT-based linker for SNOMED entity linking - VERSION 2.
+KRISSBERT-based linker for SNOMED entity linking.
 
-Improvements over v1:
-- Section extraction for queries
-- Optional filtering of mentions from noisy sections
-- Section-aware query augmentation (experimental)
-- Section info logged for analysis
-- Always uses context for queries (helps disambiguation)
+Links mention spans to SNOMED concepts using KRISSBERT embeddings with
+entity markers (<ENT> mention </ENT>) and surrounding context.
 
 Usage:
-    python krissbert_linker_v2.py \
+    python krissbert_linker.py \
         --input mentions.csv \
         --output linked.csv \
         --notes notes.csv \
-        --mode plain \
         --topk 50 \
-        --context-window 10 \
-        --filter-noisy-sections
+        --context-window 10
 """
 from __future__ import annotations
 
@@ -25,14 +19,14 @@ import argparse
 import os
 import re
 from pathlib import Path
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
 from qdrant_client import QdrantClient
-from qdrant_client.models import Filter, FieldCondition, MatchAny, MatchValue
+from qdrant_client.models import Filter, FieldCondition, MatchAny, QueryRequest
 from transformers import AutoModel, AutoTokenizer
 from tqdm import tqdm
 
@@ -43,17 +37,17 @@ from tqdm import tqdm
 
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
 QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY")
-COLLECTION = os.environ.get("QDRANT_COLLECTION", "snomed_krissbert_v2")
+COLLECTION = os.environ.get("QDRANT_COLLECTION", "snomed_krissbert")
 
 MODEL_NAME = os.environ.get("KRISSBERT_MODEL", "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL")
 MAX_LEN = int(os.environ.get("MAX_LEN", "128"))
-BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "32"))
+BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "256"))
 FETCH_LIMIT = int(os.environ.get("FETCH_LIMIT", "5000"))
 
 ENT_START = "<ENT>"
 ENT_END = "</ENT>"
 
-DEFAULT_CONTEXT_WINDOW = 10
+DEFAULT_CONTEXT_WINDOW = 25
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -78,10 +72,6 @@ NOISY_SECTIONS = {
     "Sex:", "Service:", "Attending:", "Medications on Admission:",
     "Discharge Medications:", "Followup Instructions:",
 }
-
-# NOTE: We previously tried using NO_CONTEXT_SECTIONS to match the indexer,
-# but experiments showed that using context for queries actually helps
-# disambiguation even in structured sections. Keeping context for all queries.
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -164,7 +154,7 @@ def extract_context_window(
     start: int,
     end: int,
     window_words: int = 10,
-) -> tuple[str, str, str]:
+) -> Tuple[str, str, str]:
     """Extract context window around a mention."""
     if not text or start < 0 or end > len(text):
         return "", "", ""
@@ -182,69 +172,150 @@ def extract_context_window(
     return left_context, mention, right_context
 
 
-def build_krissbert_query(
-    mention: str,
-    left_context: str = "",
-    right_context: str = "",
-) -> str:
-    """Build KRISSBERT-style query with entity markers."""
-    parts = []
-    if left_context:
-        parts.append(left_context)
-    parts.append(f"{ENT_START} {mention} {ENT_END}")
-    if right_context:
-        parts.append(right_context)
+# ─────────────────────────────────────────────────────────────────────────────
+# KRISSBERT packing
+# ─────────────────────────────────────────────────────────────────────────────
 
-    return " ".join(parts)
+def pack_krissbert(
+    tokenizer,
+    left_ctx: str,
+    mention: str,
+    right_ctx: str,
+    max_len: int,
+) -> Tuple[List[int], List[int]]:
+    """
+    Pack input as [CLS] left_ctx <ENT> mention </ENT> right_ctx [SEP].
+
+    Tokenizes each part separately, allocates context budget half-left/half-right,
+    reallocates unused budget to the other side, and pads to max_len.
+    """
+    # Tokenize each part separately (no special tokens)
+    left_ids = tokenizer.encode(left_ctx, add_special_tokens=False) if left_ctx else []
+    mention_ids = tokenizer.encode(mention, add_special_tokens=False) if mention else []
+    right_ids = tokenizer.encode(right_ctx, add_special_tokens=False) if right_ctx else []
+
+    # Get marker token IDs
+    ent_s = tokenizer.convert_tokens_to_ids(ENT_START)
+    ent_e = tokenizer.convert_tokens_to_ids(ENT_END)
+
+    # Build core: <ENT> mention </ENT>
+    core = [ent_s] + mention_ids + [ent_e]
+
+    # Reserve space for [CLS] and [SEP]
+    max_ctx = max_len - len(core) - 2
+
+    if max_ctx < 0:
+        # Mention itself is too long; hard-truncate mention tokens but keep markers
+        keep = max_len - 2 - 2  # space for markers + CLS/SEP
+        core = [ent_s] + mention_ids[:max(0, keep)] + [ent_e]
+        max_ctx = 0
+
+    # Start with half/half budget
+    left_budget = max_ctx // 2
+    right_budget = max_ctx - left_budget
+
+    # Reallocate unused budget from short side to long side
+    left_actual = min(len(left_ids), left_budget)
+    right_actual = min(len(right_ids), right_budget)
+
+    left_unused = left_budget - left_actual
+    right_unused = right_budget - right_actual
+
+    # Give unused budget to the other side
+    if left_unused > 0 and len(right_ids) > right_budget:
+        # Left is short, give extra to right
+        right_budget += left_unused
+    if right_unused > 0 and len(left_ids) > left_budget:
+        # Right is short, give extra to left
+        left_budget += right_unused
+
+    # Trim context (left: keep end, right: keep beginning)
+    left_trim = left_ids[-left_budget:] if left_budget > 0 else []
+    right_trim = right_ids[:right_budget] if right_budget > 0 else []
+
+    # Assemble final sequence: [CLS] left_ctx <ENT> mention </ENT> right_ctx [SEP]
+    ids = [tokenizer.cls_token_id] + left_trim + core + right_trim + [tokenizer.sep_token_id]
+    attn = [1] * len(ids)
+
+    # Pad to max_len
+    pad_len = max_len - len(ids)
+    if pad_len > 0:
+        ids += [tokenizer.pad_token_id] * pad_len
+        attn += [0] * pad_len
+
+    # Sanity check: prevent silent bugs from length mismatches
+    assert len(ids) == max_len and len(attn) == max_len, \
+        f"Length mismatch: ids={len(ids)}, attn={len(attn)}, expected={max_len}"
+
+    return ids, attn
+
+
+def pack_krissbert_no_context(
+    tokenizer,
+    mention: str,
+    max_len: int,
+) -> Tuple[List[int], List[int]]:
+    """
+    Pack a mention without context (for dictionary-style lookups).
+
+    Format: [CLS] <ENT> mention </ENT> [SEP] [PAD]...
+    """
+    return pack_krissbert(tokenizer, "", mention, "", max_len)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Encoding
 # ─────────────────────────────────────────────────────────────────────────────
 
-def add_entity_markers_to_tokenizer(tokenizer):
-    """Add <ENT> and </ENT> special tokens to tokenizer if not present."""
-    special_tokens = [ENT_START, ENT_END]
-    existing_tokens = set(tokenizer.get_vocab().keys())
-
-    tokens_to_add = [t for t in special_tokens if t not in existing_tokens]
-
-    if tokens_to_add:
-        tokenizer.add_special_tokens({"additional_special_tokens": tokens_to_add})
-        print(f"Added special tokens: {tokens_to_add}")
-        return True
-    return False
-
-
 @torch.inference_mode()
-def encode_batch_cls_pooling(
-    tokenizer, model, texts: List[str], device: str, max_len: int
+def encode_triples_krissbert(
+    tokenizer,
+    model,
+    triples: List[Tuple[str, str, str]],
+    device: str,
+    max_len: int,
+    batch_size: int = 32,
 ) -> np.ndarray:
-    """Encode texts using CLS token pooling."""
-    batch = tokenizer(
-        texts,
-        padding=True,
-        truncation=True,
-        max_length=max_len,
-        return_tensors="pt",
-    ).to(device)
+    """
+    Encode (left_ctx, mention, right_ctx) triples with entity markers.
 
-    out = model(**batch)
-    cls_embeddings = out.last_hidden_state[:, 0, :]
-    emb = F.normalize(cls_embeddings, p=2, dim=1)
-    return emb.cpu().numpy().astype(np.float32)
+    Args:
+        tokenizer: HuggingFace tokenizer
+        model: HuggingFace model
+        triples: List of (left_context, mention, right_context) tuples
+        device: 'cuda' or 'cpu'
+        max_len: Maximum sequence length
+        batch_size: Batch size for encoding
 
+    Returns:
+        np.ndarray of shape (len(triples), hidden_size)
+    """
+    all_vecs = []
 
-def encode_mentions(
-    tokenizer, model, mentions: List[str], device: str, max_len: int, batch_size: int
-) -> np.ndarray:
-    """Encode all mentions in batches using CLS pooling."""
-    all_embeddings = []
-    for i in tqdm(range(0, len(mentions), batch_size), desc="Encoding mentions"):
-        batch = mentions[i : i + batch_size]
-        embs = encode_batch_cls_pooling(tokenizer, model, batch, device, max_len)
-        all_embeddings.append(embs)
-    return np.vstack(all_embeddings)
+    for i in tqdm(range(0, len(triples), batch_size), desc="Encoding"):
+        batch_triples = triples[i:i + batch_size]
+
+        packed = [pack_krissbert(tokenizer, l, m, r, max_len) for l, m, r in batch_triples]
+        ids_list, attn_list = zip(*packed)
+
+        # Convert to tensors
+        input_ids = torch.tensor(ids_list, dtype=torch.long, device=device)
+        attention_mask = torch.tensor(attn_list, dtype=torch.long, device=device)
+
+        # Forward pass
+        out = model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            token_type_ids=torch.zeros_like(input_ids),
+        )
+
+        # CLS pooling + normalization
+        cls = out.last_hidden_state[:, 0, :]
+        cls = F.normalize(cls, p=2, dim=1)
+
+        all_vecs.append(cls.cpu().numpy().astype(np.float32))
+
+    return np.vstack(all_vecs)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -263,30 +334,12 @@ def search_and_dedupe(
     query_vector: np.ndarray,
     topk: int,
     query_filter: Optional[Filter] = None,
-    exclude_train: bool = False,
 ) -> List[Dict[str, Any]]:
     """Search for top synonyms and deduplicate by concept_id."""
-    # Build combined filter
-    combined_filter = query_filter
-
-    if exclude_train:
-        exclude_condition = FieldCondition(
-            key="source",
-            match=MatchValue(value="train_prototype"),
-        )
-        if combined_filter is None:
-            combined_filter = Filter(must_not=[exclude_condition])
-        else:
-            # Combine existing filter with exclude condition
-            combined_filter = Filter(
-                must=combined_filter.must or [],
-                must_not=[exclude_condition] + (combined_filter.must_not or []),
-            )
-
     results = client.query_points(
         collection_name=collection,
         query=query_vector.tolist(),
-        query_filter=combined_filter,
+        query_filter=query_filter,
         limit=FETCH_LIMIT,
         with_payload=True,
     )
@@ -317,10 +370,9 @@ def search_plain(
     collection: str,
     query_vector: np.ndarray,
     topk: int,
-    exclude_train: bool = False,
 ) -> List[Dict[str, Any]]:
     """Plain search: no filtering."""
-    return search_and_dedupe(client, collection, query_vector, topk, query_filter=None, exclude_train=exclude_train)
+    return search_and_dedupe(client, collection, query_vector, topk, query_filter=None)
 
 
 def search_filtered(
@@ -329,7 +381,6 @@ def search_filtered(
     query_vector: np.ndarray,
     semantic_types: List[str],
     topk: int,
-    exclude_train: bool = False,
 ) -> List[Dict[str, Any]]:
     """Filtered search: only search within specified semantic types."""
     query_filter = Filter(
@@ -340,7 +391,7 @@ def search_filtered(
             )
         ]
     )
-    return search_and_dedupe(client, collection, query_vector, topk, query_filter=query_filter, exclude_train=exclude_train)
+    return search_and_dedupe(client, collection, query_vector, topk, query_filter=query_filter)
 
 
 def get_parent_type(type_str: Optional[str]) -> Optional[str]:
@@ -380,6 +431,65 @@ def get_filter_types_for_mention(mention_type: Optional[str]) -> Optional[List[s
         return None
 
 
+def dedupe_hits_to_concepts(hits, topk: int) -> List[Dict[str, Any]]:
+    """Deduplicate hits by concept_id, keeping best score per concept."""
+    concept_best: Dict[str, Dict[str, Any]] = {}
+
+    for h in hits:
+        p = getattr(h, "payload", None) or {}
+        if not isinstance(p, dict):
+            continue
+
+        concept_id = p.get("concept_id")
+        if not concept_id:
+            continue
+
+        score = float(getattr(h, "score", 0.0))
+
+        if concept_id not in concept_best or score > concept_best[concept_id]["score"]:
+            concept_best[concept_id] = {
+                "concept_id": concept_id,
+                "score": score,
+                "semantic_tag": p.get("semantic_tag"),
+                "matched_term": p.get("term"),
+                "source": p.get("source"),
+            }
+
+    sorted_concepts = sorted(concept_best.values(), key=lambda x: x["score"], reverse=True)
+    return sorted_concepts[:topk]
+
+
+def search_batch(
+    client: QdrantClient,
+    collection: str,
+    query_vectors: List[np.ndarray],
+    topk: int,
+    fetch_limit: int = FETCH_LIMIT,
+) -> List[List[Dict[str, Any]]]:
+    """Batch search Qdrant - much faster than individual queries."""
+    requests = [
+        QueryRequest(
+            query=vec.tolist(),
+            limit=fetch_limit,
+            with_payload=True,
+        )
+        for vec in query_vectors
+    ]
+
+    results = client.query_batch_points(
+        collection_name=collection,
+        requests=requests,
+    )
+
+    all_candidates = []
+    for res in results:
+        hits = res.points if hasattr(res, "points") else res
+        candidates = dedupe_hits_to_concepts(hits, topk)
+        all_candidates.append(candidates)
+
+    return all_candidates
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Main linking logic
 # ─────────────────────────────────────────────────────────────────────────────
@@ -398,16 +508,8 @@ def link_mentions(
     context_window: int = 0,
     filter_noisy_sections: bool = False,
     augment_by_section: bool = False,
-    exclude_train: bool = False,
 ) -> pd.DataFrame:
-    """
-    Link mentions to SNOMED concepts using KRISSBERT with entity markers.
-
-    New in v2:
-    - filter_noisy_sections: Skip mentions from admin/metadata sections
-    - augment_by_section: Augment query mention based on section (experimental)
-    - exclude_train: Exclude training prototypes from search (avoid data leakage)
-    """
+    """Link mentions to SNOMED concepts using KRISSBERT embeddings with context."""
     df = df.copy()
     df["mention"] = df["mention"].fillna("").astype(str)
 
@@ -426,8 +528,8 @@ def link_mentions(
             else:
                 note_sections[note_id] = {}
 
-    # Build queries (with or without context)
-    queries = []
+    # Build query triples: (left_ctx, mention, right_ctx)
+    query_triples: List[Tuple[str, str, str]] = []
     context_used = []
     sections = []
     noisy_mask = []
@@ -450,33 +552,37 @@ def link_mentions(
             noisy_mask.append(section in NOISY_SECTIONS if section else False)
 
             if text and start >= 0 and end > start and end <= len(text):
-                mention = text[start:end]
+                # Extract context and mention as separate components
+                left_ctx, mention, right_ctx = extract_context_window(
+                    text, start, end, context_window
+                )
 
                 # Optionally augment mention based on section
                 if augment_by_section and section:
                     mention = augment_mention_by_section(mention, section)
 
-                # Always use context for queries (helps disambiguation)
-                left_ctx, _, right_ctx = extract_context_window(
-                    text, start, end, context_window
-                )
-                query = build_krissbert_query(mention, left_ctx, right_ctx)
+                query_triples.append((left_ctx, mention, right_ctx))
                 context_used.append(True)
             else:
-                query = build_krissbert_query(row["mention"])
+                # No context available, use mention only
+                query_triples.append(("", row["mention"], ""))
                 context_used.append(False)
-
-            queries.append(query)
     else:
-        queries = [build_krissbert_query(m) for m in df["mention"].tolist()]
-        context_used = [False] * len(queries)
-        sections = [None] * len(queries)
-        noisy_mask = [False] * len(queries)
+        # No notes or no context window - use mentions without context
+        query_triples = [("", m, "") for m in df["mention"].tolist()]
+        context_used = [False] * len(query_triples)
+        sections = [None] * len(query_triples)
+        noisy_mask = [False] * len(query_triples)
 
     df["context_used"] = context_used
-    df["query_text"] = queries
     df["section"] = sections
     df["is_noisy_section"] = noisy_mask
+
+    # Store query representation for debugging (optional)
+    df["query_repr"] = [
+        f"{l} {ENT_START} {m} {ENT_END} {r}".strip()
+        for l, m, r in query_triples
+    ]
 
     # Track stats
     noisy_count = sum(noisy_mask)
@@ -487,16 +593,28 @@ def link_mentions(
     if mode == "filtered" and not has_types:
         print(f"Warning: Filtered mode requested but type column '{type_col}' not found.")
 
-    print(f"Encoding {len(queries):,} queries...")
-    embeddings = encode_mentions(tokenizer, model, queries, device, MAX_LEN, BATCH_SIZE)
+    print(f"Encoding {len(query_triples):,} queries...")
+    embeddings = encode_triples_krissbert(
+        tokenizer, model, query_triples, device, MAX_LEN, BATCH_SIZE
+    )
 
     results = []
-    filtered_count = 0
-    plain_count = 0
     skipped_noisy = 0
     context_count = sum(context_used)
 
-    for i, (idx, row) in enumerate(tqdm(df.iterrows(), total=len(df), desc="Linking")):
+    # Batch search Qdrant (much faster than individual queries)
+    search_batch_size = 256  # Qdrant batch size
+    print(f"Searching Qdrant in batches of {search_batch_size}...")
+
+    all_candidates = []
+    for batch_start in tqdm(range(0, len(embeddings), search_batch_size), desc="Batch search"):
+        batch_end = min(batch_start + search_batch_size, len(embeddings))
+        batch_vecs = [embeddings[i] for i in range(batch_start, batch_end)]
+        batch_results = search_batch(client, collection, batch_vecs, topk)
+        all_candidates.extend(batch_results)
+
+    # Process results
+    for i, (idx, row) in enumerate(df.iterrows()):
         result_row = row.to_dict()
 
         # Skip noisy sections if requested
@@ -515,23 +633,7 @@ def link_mentions(
             skipped_noisy += 1
             continue
 
-        query_vec = embeddings[i]
-        mention_type = row.get(type_col) if has_types else None
-
-        use_filter = False
-        filter_types = None
-
-        if mode == "filtered" and mention_type is not None:
-            filter_types = get_filter_types_for_mention(mention_type)
-            if filter_types is not None:
-                use_filter = True
-
-        if use_filter:
-            candidates = search_filtered(client, collection, query_vec, filter_types, topk, exclude_train=exclude_train)
-            filtered_count += 1
-        else:
-            candidates = search_plain(client, collection, query_vec, topk, exclude_train=exclude_train)
-            plain_count += 1
+        candidates = all_candidates[i]
 
         concept_ids = [str(c["concept_id"]) for c in candidates]
         scores = [c["score"] for c in candidates]
@@ -552,15 +654,14 @@ def link_mentions(
             result_row["concept_candidates"] = ""
 
         result_row["candidate_scores"] = "|".join(f"{s:.6f}" for s in scores)
-        result_row["candidate_semantic_tags"] = "|".join(semantic_tags)
-        result_row["filter_used"] = use_filter
-        result_row["filter_types"] = filter_types
+        result_row["candidate_semantic_tags"] = "|".join(str(t) for t in semantic_tags)
+        result_row["filter_used"] = False
+        result_row["filter_types"] = None
         result_row["skipped_noisy"] = False
 
         results.append(result_row)
 
-    print(f"\nSearch stats: {filtered_count:,} filtered, {plain_count:,} plain")
-    print(f"Context stats: {context_count:,}/{len(queries):,} queries used context")
+    print(f"Context stats: {context_count:,}/{len(query_triples):,} queries used context")
     if filter_noisy_sections:
         print(f"Noisy section stats: {skipped_noisy:,} skipped")
 
@@ -572,7 +673,9 @@ def link_mentions(
 # ─────────────────────────────────────────────────────────────────────────────
 
 def main():
-    parser = argparse.ArgumentParser(description="KRISSBERT linker v2 with section filtering")
+    parser = argparse.ArgumentParser(
+        description="KRISSBERT-based SNOMED entity linker"
+    )
     parser.add_argument("--input", "-i", required=True, help="Input CSV with mentions")
     parser.add_argument("--output", "-o", required=True, help="Output CSV with linked concepts")
     parser.add_argument("--notes", "-n", default=None,
@@ -582,8 +685,6 @@ def main():
     parser.add_argument("--topk", "-k", type=int, default=10, help="Number of candidates")
     parser.add_argument("--type-col", "-t", default="graph_type",
                         help="Type column name for filtered mode")
-    parser.add_argument("--mention-col", default="mention",
-                        help="Mention column name")
     parser.add_argument("--collection", "-c", default=COLLECTION,
                         help="Qdrant collection name")
     parser.add_argument("--context-window", "-w", type=int, default=DEFAULT_CONTEXT_WINDOW,
@@ -592,41 +693,71 @@ def main():
                         help="Skip mentions from noisy sections (Name, Dates, etc.)")
     parser.add_argument("--augment-by-section", action="store_true",
                         help="Augment query mention based on section (experimental)")
-    parser.add_argument("--exclude-train", action="store_true",
-                        help="Exclude training prototypes from search (avoid data leakage)")
 
     args = parser.parse_args()
 
-    print(f"Loading {args.input}...")
+    print("=" * 60)
+    print("KRISSBERT LINKER")
+    print("=" * 60)
+
+    print(f"\nLoading {args.input}...")
     df = pd.read_csv(args.input)
+    print(f"Loaded {len(df):,} rows")
 
-    if args.mention_col != "mention" and args.mention_col in df.columns:
-        df = df.rename(columns={args.mention_col: "mention"})
+    # Load notes (required for mention extraction)
+    if not args.notes:
+        raise ValueError("Notes file (--notes) is required for mention extraction")
 
-    if "mention" not in df.columns:
-        raise ValueError(f"Mention column '{args.mention_col}' not found")
+    print(f"Loading notes from {args.notes}...")
+    notes_df = pd.read_csv(args.notes, dtype={"note_id": str})
+    print(f"Loaded {len(notes_df):,} notes")
 
-    print(f"Loaded {len(df):,} mentions")
+    # Build note_id -> text lookup
+    note_text_map = dict(zip(notes_df["note_id"].astype(str), notes_df["text"]))
 
-    notes_df = None
-    if args.notes:
-        print(f"Loading notes from {args.notes}...")
-        notes_df = pd.read_csv(args.notes, dtype={"note_id": str})
-        print(f"Loaded {len(notes_df):,} notes")
+    # Extract mentions from notes using start/end positions
+    def extract_mention(row):
+        note_id = str(row.get("note_id", ""))
+        text = note_text_map.get(note_id, "")
+        if not text:
+            return None
+        try:
+            start = int(row.get("start", 0))
+            end = int(row.get("end", 0))
+        except (ValueError, TypeError):
+            return None
+        if start >= 0 and end > start and end <= len(text):
+            return text[start:end].strip()
+        return None
+
+    df["mention"] = df.apply(extract_mention, axis=1)
+    valid_mentions = df["mention"].notna().sum()
+    print(f"Extracted {valid_mentions:,} mentions from notes")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"Device: {device}")
+    print(f"\nDevice: {device}")
     print(f"Loading model: {MODEL_NAME}")
 
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
     model = AutoModel.from_pretrained(MODEL_NAME).to(device).eval()
 
-    tokens_added = add_entity_markers_to_tokenizer(tokenizer)
-    if tokens_added:
-        model.resize_token_embeddings(len(tokenizer))
-        print(f"Resized model embeddings to {len(tokenizer)}")
+    # Verify entity markers are in vocabulary (they should be for KRISSBERT)
+    ent_s_id = tokenizer.convert_tokens_to_ids(ENT_START)
+    ent_e_id = tokenizer.convert_tokens_to_ids(ENT_END)
 
-    print(f"Connecting to Qdrant: {QDRANT_URL}")
+    if ent_s_id == tokenizer.unk_token_id or ent_e_id == tokenizer.unk_token_id:
+        print(f"WARNING: Entity markers not in vocabulary!")
+        print(f"  {ENT_START} -> {ent_s_id} (unk={tokenizer.unk_token_id})")
+        print(f"  {ENT_END} -> {ent_e_id} (unk={tokenizer.unk_token_id})")
+        print("  Adding special tokens...")
+        tokenizer.add_special_tokens({"additional_special_tokens": [ENT_START, ENT_END]})
+        model.resize_token_embeddings(len(tokenizer))
+    else:
+        print(f"Entity markers verified in vocabulary:")
+        print(f"  {ENT_START} -> {ent_s_id}")
+        print(f"  {ENT_END} -> {ent_e_id}")
+
+    print(f"\nConnecting to Qdrant: {QDRANT_URL}")
     print(f"Collection: {args.collection}")
     client = connect_qdrant()
 
@@ -636,14 +767,15 @@ def main():
     except Exception as e:
         raise RuntimeError(f"Collection '{args.collection}' not found: {e}")
 
-    print(f"\nLinking mode: {args.mode}")
-    print(f"Top-k: {args.topk}")
-    print(f"Fetch limit: {FETCH_LIMIT}")
-    print(f"Context window: {args.context_window} words each side")
-    print(f"Filter noisy sections: {args.filter_noisy_sections}")
-    print(f"Augment by section: {args.augment_by_section}")
-    print(f"Exclude train prototypes: {args.exclude_train}")
-    print(f"Entity markers: {ENT_START} ... {ENT_END}")
+    print(f"\nConfiguration:")
+    print(f"  Linking mode: {args.mode}")
+    print(f"  Top-k: {args.topk}")
+    print(f"  Fetch limit: {FETCH_LIMIT}")
+    print(f"  Max sequence length: {MAX_LEN}")
+    print(f"  Context window: {args.context_window} words each side")
+    print(f"  Filter noisy sections: {args.filter_noisy_sections}")
+    print(f"  Augment by section: {args.augment_by_section}")
+    print(f"  Packing: balanced left/right context")
 
     result_df = link_mentions(
         df=df,
@@ -659,7 +791,6 @@ def main():
         context_window=args.context_window,
         filter_noisy_sections=args.filter_noisy_sections,
         augment_by_section=args.augment_by_section,
-        exclude_train=args.exclude_train,
     )
 
     result_df.to_csv(args.output, index=False)

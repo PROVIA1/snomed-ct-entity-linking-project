@@ -9,10 +9,13 @@ This script orchestrates the full stage 2 pipeline:
 4. Links stage 1 predictions to SNOMED concepts
 
 Usage:
-    # Full pipeline mode
+    # Full pipeline mode with default linker (KRISSBERT)
     python run_stage2_pipeline.py
     python run_stage2_pipeline.py --input path/to/predictions.csv
-    python run_stage2_pipeline.py --skip-qdrant-start  # if Qdrant is already running externally
+
+    # Choose linker model
+    python run_stage2_pipeline.py --linker-model sapbert
+    python run_stage2_pipeline.py --linker-model krissbert
 
     # Text mode - link a single term/phrase to SNOMED
     python run_stage2_pipeline.py --text "myocardial infarction"
@@ -37,19 +40,35 @@ TEST_NOTES = DATA_DIR / "mimic-iv_notes_test_set.csv"
 
 # Stage 1 input
 STAGE1_OUTPUT_DIR = PROJECT_ROOT / "research" / "results" / "stage1_output"
-STAGE1_PREDICTIONS = STAGE1_OUTPUT_DIR / "stage1_predictions.csv"
+DEFAULT_NER_MODEL = "gatortron"
+STAGE1_PREDICTIONS = STAGE1_OUTPUT_DIR / f"merged_dict_{DEFAULT_NER_MODEL}.csv"
 
 # Stage 2 output
 STAGE2_OUTPUT_DIR = PROJECT_ROOT / "research" / "results" / "stage2_output"
 
 # Qdrant configuration
-QDRANT_COLLECTION = "snomed_krissbert_v2_w20"
 QDRANT_URL = "http://localhost:6333"
+
+# Linker model configurations
+LINKER_CONFIG = {
+    "krissbert": {
+        "collection": "snomed_krissbert",
+        "index_script": STAGE2_DIR / "index_qdrant_krissbert.py",
+        "linker_script": STAGE2_DIR / "krissbert_linker.py",
+        "hf_model": "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL",
+    },
+    "sapbert": {
+        "collection": "snomed_terms_sapbert_meanpool",
+        "index_script": STAGE2_DIR / "index_qdrant_sapbert_meanpool.py",
+        "linker_script": STAGE2_DIR / "sapbert_linker.py",
+        "hf_model": "cambridgeltl/SapBERT-from-PubMedBERT-fulltext",
+    },
+}
+
+DEFAULT_LINKER_MODEL = "krissbert"
 
 # Scripts
 EXTRACT_TERMS_SCRIPT = STAGE2_DIR / "extract_snomed_terms.py"
-INDEX_SCRIPT = STAGE2_DIR / "index_qdrant_krissbert_v2.py"
-LINKER_SCRIPT = STAGE2_DIR / "krissbert_linker_v2.py"
 
 
 def print_header(text: str):
@@ -132,20 +151,21 @@ def start_qdrant_docker() -> bool:
     return False
 
 
-def check_collection_exists() -> bool:
+def check_collection_exists(linker_model: str) -> bool:
     """Check if the Qdrant collection exists and has data."""
+    collection_name = LINKER_CONFIG[linker_model]["collection"]
     try:
         from qdrant_client import QdrantClient
         client = QdrantClient(url=QDRANT_URL, timeout=30)
-        info = client.get_collection(QDRANT_COLLECTION)
+        info = client.get_collection(collection_name)
         if info.points_count > 0:
-            print(f"  Collection '{QDRANT_COLLECTION}' exists with {info.points_count:,} points")
+            print(f"  Collection '{collection_name}' exists with {info.points_count:,} points")
             return True
         else:
-            print(f"  Collection '{QDRANT_COLLECTION}' exists but is empty")
+            print(f"  Collection '{collection_name}' exists but is empty")
             return False
     except Exception as e:
-        print(f"  Collection '{QDRANT_COLLECTION}' not found: {e}")
+        print(f"  Collection '{collection_name}' not found: {e}")
         return False
 
 
@@ -172,17 +192,21 @@ def ensure_terms_parquet() -> bool:
     )
 
 
-def ensure_qdrant_collection() -> bool:
+def ensure_qdrant_collection(linker_model: str) -> bool:
     """Ensure Qdrant collection exists and is indexed."""
-    print_header("Step 2: Check/Create Qdrant Collection")
+    config = LINKER_CONFIG[linker_model]
+    collection_name = config["collection"]
+    index_script = config["index_script"]
 
-    if check_collection_exists():
+    print_header(f"Step 2: Check/Create Qdrant Collection ({linker_model})")
+
+    if check_collection_exists(linker_model):
         return True
 
-    print(f"  Collection not found or empty, indexing...")
+    print(f"  Collection '{collection_name}' not found or empty, indexing...")
 
-    if not INDEX_SCRIPT.exists():
-        print(f"  ERROR: Index script not found: {INDEX_SCRIPT}")
+    if not index_script.exists():
+        print(f"  ERROR: Index script not found: {index_script}")
         return False
 
     if not TERMS_PARQUET.exists():
@@ -190,13 +214,13 @@ def ensure_qdrant_collection() -> bool:
         return False
 
     return run_cmd(
-        ["python", str(INDEX_SCRIPT)],
-        "Indexing SNOMED terms into Qdrant...",
+        ["python", str(index_script)],
+        f"Indexing SNOMED terms into Qdrant using {linker_model}...",
         cwd=PROJECT_ROOT,
     )
 
 
-def run_text_mode(text: str, topk: int = 10):
+def run_text_mode(text: str, topk: int = 10, linker_model: str = DEFAULT_LINKER_MODEL):
     """Link a single text/term to SNOMED concepts."""
     import numpy as np
     import torch
@@ -204,16 +228,20 @@ def run_text_mode(text: str, topk: int = 10):
     from qdrant_client import QdrantClient
     from transformers import AutoModel, AutoTokenizer
 
-    MODEL_NAME = "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
+    config = LINKER_CONFIG[linker_model]
+    collection_name = config["collection"]
+    model_name = config["hf_model"]
+
     ENT_START = "<ENT>"
     ENT_END = "</ENT>"
     FETCH_LIMIT = 5000
 
     print(f"\n{'='*60}")
-    print("TEXT MODE - SNOMED Entity Linking")
+    print(f"TEXT MODE - SNOMED Entity Linking ({linker_model.upper()})")
     print(f"{'='*60}")
     print(f"Text: {text}")
     print(f"Top-k: {topk}")
+    print(f"Model: {model_name}")
 
     # Check Qdrant
     if not check_qdrant_running():
@@ -224,20 +252,20 @@ def run_text_mode(text: str, topk: int = 10):
     # Check collection
     try:
         client = QdrantClient(url=QDRANT_URL, timeout=30)
-        info = client.get_collection(QDRANT_COLLECTION)
-        print(f"Collection: {QDRANT_COLLECTION} ({info.points_count:,} points)")
+        info = client.get_collection(collection_name)
+        print(f"Collection: {collection_name} ({info.points_count:,} points)")
     except Exception as e:
-        print(f"\nERROR: Collection '{QDRANT_COLLECTION}' not found!")
+        print(f"\nERROR: Collection '{collection_name}' not found!")
         print("Run the full pipeline first to create the index.")
         return
 
     # Load model
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Device: {device}")
-    print(f"Loading model: {MODEL_NAME}")
+    print(f"Loading model: {model_name}")
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-    model = AutoModel.from_pretrained(MODEL_NAME).to(device).eval()
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    model = AutoModel.from_pretrained(model_name).to(device).eval()
 
     # Add entity markers
     special_tokens = [ENT_START, ENT_END]
@@ -268,7 +296,7 @@ def run_text_mode(text: str, topk: int = 10):
     # Search
     print("Searching...")
     results = client.query_points(
-        collection_name=QDRANT_COLLECTION,
+        collection_name=collection_name,
         query=query_vec.tolist(),
         limit=FETCH_LIMIT,
         with_payload=True,
@@ -311,39 +339,54 @@ def run_text_mode(text: str, topk: int = 10):
     return sorted_results
 
 
-def run_linking(input_path: Path, output_path: Path, topk: int, mode: str) -> bool:
+def run_linking(input_path: Path, output_path: Path, topk: int, mode: str, linker_model: str) -> bool:
     """Run the linking step."""
-    print_header("Step 3: Link Predictions to SNOMED")
+    config = LINKER_CONFIG[linker_model]
+    collection_name = config["collection"]
+    linker_script = config["linker_script"]
+
+    print_header(f"Step 3: Link Predictions to SNOMED ({linker_model})")
 
     if not input_path.exists():
         print(f"  ERROR: Input file not found: {input_path}")
         return False
 
-    if not LINKER_SCRIPT.exists():
-        print(f"  ERROR: Linker script not found: {LINKER_SCRIPT}")
+    if not linker_script.exists():
+        print(f"  ERROR: Linker script not found: {linker_script}")
+        return False
+
+    # Notes file is required for mention extraction
+    if not TEST_NOTES.exists():
+        print(f"  ERROR: Notes file required: {TEST_NOTES}")
         return False
 
     # Ensure output directory exists
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    cmd = [
-        "python", str(LINKER_SCRIPT),
-        "--input", str(input_path),
-        "--output", str(output_path),
-        "--mode", mode,
-        "--topk", str(topk),
-        "--context-window", "25",
-        "--collection", QDRANT_COLLECTION,
-    ]
-
-    # Add notes file if available
-    if TEST_NOTES.exists():
-        cmd.extend(["--notes", str(TEST_NOTES)])
+    # Build command based on linker type
+    if linker_model == "krissbert":
+        cmd = [
+            "python", str(linker_script),
+            "--input", str(input_path),
+            "--output", str(output_path),
+            "--mode", mode,
+            "--topk", str(topk),
+            "--context-window", "25",
+            "--collection", collection_name,
+            "--notes", str(TEST_NOTES),
+        ]
     else:
-        print(f"  Warning: Notes file not found: {TEST_NOTES}")
-        print(f"  Linking will proceed without context")
+        # SapBERT linker uses different argument names
+        cmd = [
+            "python", str(linker_script),
+            "--pred", str(input_path),
+            "--out", str(output_path),
+            "--topk-concepts", str(topk),
+            "--collection", collection_name,
+            "--notes", str(TEST_NOTES),
+        ]
 
-    return run_cmd(cmd, "Linking mentions to SNOMED concepts...", cwd=PROJECT_ROOT)
+    return run_cmd(cmd, f"Linking mentions to SNOMED concepts using {linker_model}...", cwd=PROJECT_ROOT)
 
 
 def main():
@@ -364,7 +407,7 @@ def main():
         "--output", "-o",
         type=Path,
         default=None,
-        help=f"Output linked CSV (default: stage2_output/linked_predictions.csv)"
+        help="Output linked CSV (default: stage2_output/{ner_model}_{linker_model}_linked.csv)"
     )
     parser.add_argument(
         "--topk", "-k",
@@ -375,8 +418,14 @@ def main():
     parser.add_argument(
         "--mode", "-m",
         choices=["plain", "filtered"],
-        default="filtered",
+        default="plain",
         help="Linking mode: plain (no type filter) or filtered (use type info)"
+    )
+    parser.add_argument(
+        "--linker-model", "-l",
+        choices=list(LINKER_CONFIG.keys()),
+        default=DEFAULT_LINKER_MODEL,
+        help=f"Linker model to use (default: {DEFAULT_LINKER_MODEL})"
     )
     parser.add_argument(
         "--skip-qdrant-start",
@@ -390,14 +439,26 @@ def main():
     )
     args = parser.parse_args()
 
+    linker_model = args.linker_model
+    config = LINKER_CONFIG[linker_model]
+    collection_name = config["collection"]
+
     # Text mode - link a single term
     if args.text:
-        run_text_mode(args.text, args.topk)
+        run_text_mode(args.text, args.topk, linker_model)
         return
 
-    # Set default output path
+    # Set default output path based on input filename and linker model
     if args.output is None:
-        args.output = STAGE2_OUTPUT_DIR / "linked_predictions.csv"
+        input_stem = args.input.stem
+        # Extract NER model from input filename (e.g., merged_dict_gatortron -> gatortron)
+        if input_stem.startswith("merged_dict_"):
+            ner_model = input_stem.replace("merged_dict_", "")
+        elif "_test_predictions" in input_stem:
+            ner_model = input_stem.replace("_test_predictions", "")
+        else:
+            ner_model = input_stem
+        args.output = STAGE2_OUTPUT_DIR / f"{ner_model}_{linker_model}_linked.csv"
 
     print("\n" + "#"*70)
     print("# STAGE 2: SNOMED ENTITY LINKING PIPELINE")
@@ -407,7 +468,8 @@ def main():
     print(f"  Output:       {args.output}")
     print(f"  Top-k:        {args.topk}")
     print(f"  Mode:         {args.mode}")
-    print(f"  Collection:   {QDRANT_COLLECTION}")
+    print(f"  Linker:       {linker_model}")
+    print(f"  Collection:   {collection_name}")
 
     # Step 0: Check/Start Qdrant
     print_header("Step 0: Check Qdrant")
@@ -439,17 +501,17 @@ def main():
         try:
             from qdrant_client import QdrantClient
             client = QdrantClient(url=QDRANT_URL, timeout=30)
-            client.delete_collection(QDRANT_COLLECTION)
-            print(f"  Deleted collection '{QDRANT_COLLECTION}'")
+            client.delete_collection(collection_name)
+            print(f"  Deleted collection '{collection_name}'")
         except Exception:
             pass
 
-    if not ensure_qdrant_collection():
+    if not ensure_qdrant_collection(linker_model):
         print("\n  ERROR: Failed to create/index Qdrant collection")
         sys.exit(1)
 
     # Step 3: Run linking
-    if not run_linking(args.input, args.output, args.topk, args.mode):
+    if not run_linking(args.input, args.output, args.topk, args.mode, linker_model):
         print("\n  ERROR: Linking failed")
         sys.exit(1)
 

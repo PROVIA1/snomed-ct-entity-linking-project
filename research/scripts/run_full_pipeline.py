@@ -3,30 +3,45 @@
 Full Pipeline: Span Detection + SNOMED Entity Linking.
 
 This script orchestrates the complete entity linking pipeline:
-- Stage 1: Span detection (GLiNER + dictionary spotter)
-- Stage 2: SNOMED concept linking (KRISSBERT + Qdrant)
+- Stage 1: Span detection (GatorTron/GLiNER/BioClinicalBERT + dictionary spotter)
+- Stage 2: SNOMED concept linking (KRISSBERT/SapBERT + Qdrant)
 
 Usage:
-    # Full pipeline on test set
+    # Full pipeline on test set (default: gatortron + krissbert)
     python run_full_pipeline.py
 
-    # Text mode - extract entities and link to SNOMED
-    python run_full_pipeline.py --text "Patient has chest pain and fever"
+    # Choose NER model for Stage 1 (gliner, gatortron, bioclinicalbert)
+    python run_full_pipeline.py --ner-model gliner
+    python run_full_pipeline.py --ner-model gatortron
+    python run_full_pipeline.py --ner-model bioclinicalbert
 
-    # Use HuggingFace GLiNER model (auto-downloads)
-    python run_full_pipeline.py --text "chest pain" --gliner-model snomedproject/snomed-gliner
+    # Choose linker model for Stage 2 (krissbert or sapbert)
+    python run_full_pipeline.py --linker-model krissbert
+    python run_full_pipeline.py --linker-model sapbert
+
+    # Combine both options
+    python run_full_pipeline.py --ner-model gliner --linker-model sapbert
+    python run_full_pipeline.py --ner-model gatortron --linker-model krissbert
+
+    # Text mode - extract entities and link to SNOMED (uses GLiNER for extraction)
+    python run_full_pipeline.py --text "Patient has chest pain and fever"
+    python run_full_pipeline.py --text "chest pain" --linker-model sapbert
 
     # Custom input/output
     python run_full_pipeline.py --output path/to/output.csv
 
     # Setup prerequisites (Qdrant, index, etc.)
     python run_full_pipeline.py --setup
+    python run_full_pipeline.py --setup --linker-model sapbert
+
+    # Skip Stage 1 (use existing predictions)
+    python run_full_pipeline.py --skip-stage1 --linker-model krissbert
 
 Prerequisites:
     1. Qdrant running (docker run -d -p 6333:6333 qdrant/qdrant)
     2. SNOMED RF2 data in research/data/snomedgraph/
-    3. GLiNER model: local path OR HuggingFace ID (snomedproject/snomed-gliner)
-    4. KRISSBERT model (auto-downloads from HuggingFace)
+    3. NER model (GatorTron/GLiNER/BioClinicalBERT - auto-downloads from HuggingFace)
+    4. Linker model (KRISSBERT/SapBERT - auto-downloads from HuggingFace)
 """
 from __future__ import annotations
 
@@ -43,22 +58,56 @@ PROJECT_ROOT = SCRIPTS_DIR.parent.parent  # research/scripts -> project root
 # Stage scripts
 STAGE1_SCRIPT = SCRIPTS_DIR / "stage_1" / "run_stage1_pipeline.py"
 STAGE2_SCRIPT = SCRIPTS_DIR / "stage_2" / "run_stage2_pipeline.py"
-EXTRACT_TERMS_SCRIPT = SCRIPTS_DIR / "stage_2" / "extract_snomed_terms.py"
-INDEX_SCRIPT = SCRIPTS_DIR / "stage_2" / "index_qdrant_krissbert_v2.py"
+STAGE2_DIR = SCRIPTS_DIR / "stage_2"
+EXTRACT_TERMS_SCRIPT = STAGE2_DIR / "extract_snomed_terms.py"
 
 # Default paths
 STAGE1_OUTPUT = PROJECT_ROOT / "research" / "results" / "stage1_output" / "stage1_predictions.csv"
 STAGE2_OUTPUT = PROJECT_ROOT / "research" / "results" / "stage2_output" / "linked_predictions.csv"
 TERMS_PARQUET = PROJECT_ROOT / "research" / "data" / "snomedgraph" / "terms.parquet"
-GLINER_MODEL_DIR = PROJECT_ROOT / "research" / "models" / "gliner_model_output2" / "final_model"
+MODELS_DIR = PROJECT_ROOT / "research" / "models"
 
-# HuggingFace model IDs (fallback if local not found)
-GLINER_HF_MODEL = "snomedproject/snomed-gliner"
+# Stage 1 NER model configurations (same as Stage 1)
+NER_MODEL_CONFIG = {
+    "gliner": {
+        "local_path": MODELS_DIR / "gliner" / "final_model",
+        "hf_model": "snomedproject/snomed-gliner",
+    },
+    "gatortron": {
+        "local_path": MODELS_DIR / "gatortron_lora" / "final_model",
+        "hf_model": "snomedproject/gatortron-large_lora",
+    },
+    "bioclinicalbert": {
+        "local_path": MODELS_DIR / "bioclinicalbert",
+        "hf_model": None,
+    },
+}
+DEFAULT_NER_MODEL = "gatortron"
 DEFAULT_ENTITY_TYPES = ["Body structure", "Clinical finding", "Procedure"]
+
+# GLiNER specific (for text mode which uses GLiNER)
+GLINER_MODEL_DIR = NER_MODEL_CONFIG["gliner"]["local_path"]
+GLINER_HF_MODEL = NER_MODEL_CONFIG["gliner"]["hf_model"]
 
 # Qdrant config
 QDRANT_URL = "http://localhost:6333"
-QDRANT_COLLECTION = "snomed_krissbert_v2_w20"
+
+# Linker model configurations (same as Stage 2)
+LINKER_CONFIG = {
+    "krissbert": {
+        "collection": "snomed_krissbert",
+        "index_script": STAGE2_DIR / "index_qdrant_krissbert.py",
+        "linker_script": STAGE2_DIR / "krissbert_linker.py",
+        "hf_model": "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL",
+    },
+    "sapbert": {
+        "collection": "snomed_terms_sapbert_meanpool",
+        "index_script": STAGE2_DIR / "index_qdrant_sapbert_meanpool.py",
+        "linker_script": STAGE2_DIR / "sapbert_linker.py",
+        "hf_model": "cambridgeltl/SapBERT-from-PubMedBERT-fulltext",
+    },
+}
+DEFAULT_LINKER_MODEL = "krissbert"
 
 
 def resolve_gliner_model(model_arg: str = None) -> str:
@@ -157,23 +206,28 @@ def start_qdrant_docker() -> bool:
     return False
 
 
-def check_collection_exists() -> bool:
+def check_collection_exists(linker_model: str = DEFAULT_LINKER_MODEL) -> bool:
     """Check if Qdrant collection exists with data."""
+    collection_name = LINKER_CONFIG[linker_model]["collection"]
     try:
         from qdrant_client import QdrantClient
         client = QdrantClient(url=QDRANT_URL, timeout=30)
-        info = client.get_collection(QDRANT_COLLECTION)
+        info = client.get_collection(collection_name)
         return info.points_count > 0
     except Exception:
         return False
 
 
-def setup_prerequisites(auto_start_qdrant: bool = True) -> bool:
+def setup_prerequisites(auto_start_qdrant: bool = True, linker_model: str = DEFAULT_LINKER_MODEL) -> bool:
     """
     Set up all prerequisites for the pipeline.
     Returns True if successful, False otherwise.
     """
-    print_header("SETUP: Checking Prerequisites")
+    config = LINKER_CONFIG[linker_model]
+    collection_name = config["collection"]
+    index_script = config["index_script"]
+
+    print_header(f"SETUP: Checking Prerequisites ({linker_model})")
 
     # 1. Check Qdrant
     print("\n[1/3] Checking Qdrant...")
@@ -204,18 +258,18 @@ def setup_prerequisites(auto_start_qdrant: bool = True) -> bool:
             return False
 
     # 3. Check/create Qdrant collection
-    print("\n[3/3] Checking Qdrant collection...")
-    if check_collection_exists():
+    print(f"\n[3/3] Checking Qdrant collection ({linker_model})...")
+    if check_collection_exists(linker_model):
         from qdrant_client import QdrantClient
         client = QdrantClient(url=QDRANT_URL, timeout=30)
-        info = client.get_collection(QDRANT_COLLECTION)
-        print(f"  Collection '{QDRANT_COLLECTION}' exists ({info.points_count:,} points)")
+        info = client.get_collection(collection_name)
+        print(f"  Collection '{collection_name}' exists ({info.points_count:,} points)")
     else:
-        print(f"  Collection '{QDRANT_COLLECTION}' not found, indexing...")
-        if not INDEX_SCRIPT.exists():
-            print(f"  ERROR: Script not found: {INDEX_SCRIPT}")
+        print(f"  Collection '{collection_name}' not found, indexing...")
+        if not index_script.exists():
+            print(f"  ERROR: Script not found: {index_script}")
             return False
-        if not run_cmd(["python", str(INDEX_SCRIPT)], "  Indexing SNOMED terms...", cwd=PROJECT_ROOT):
+        if not run_cmd(["python", str(index_script)], f"  Indexing SNOMED terms using {linker_model}...", cwd=PROJECT_ROOT):
             return False
 
     print("\n" + "="*70)
@@ -224,8 +278,9 @@ def setup_prerequisites(auto_start_qdrant: bool = True) -> bool:
     return True
 
 
-def check_prerequisites_quick(gliner_model: str = None) -> tuple[bool, list[str]]:
+def check_prerequisites_quick(gliner_model: str = None, linker_model: str = DEFAULT_LINKER_MODEL) -> tuple[bool, list[str]]:
     """Quick check of prerequisites. Returns (all_ok, list of missing items)."""
+    collection_name = LINKER_CONFIG[linker_model]["collection"]
     missing = []
 
     if not check_qdrant_running():
@@ -234,8 +289,8 @@ def check_prerequisites_quick(gliner_model: str = None) -> tuple[bool, list[str]
     if not TERMS_PARQUET.exists():
         missing.append("terms.parquet not found")
 
-    if not check_collection_exists():
-        missing.append(f"Qdrant collection '{QDRANT_COLLECTION}' not found")
+    if not check_collection_exists(linker_model):
+        missing.append(f"Qdrant collection '{collection_name}' not found")
 
     # GLiNER: check local path only if no model arg and not using HF default
     model_id = resolve_gliner_model(gliner_model)
@@ -246,35 +301,41 @@ def check_prerequisites_quick(gliner_model: str = None) -> tuple[bool, list[str]
     return len(missing) == 0, missing
 
 
-def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_model: str = None):
+def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_model: str = None, linker_model: str = DEFAULT_LINKER_MODEL):
     """
     Text mode: Extract entities from text and link to SNOMED.
-    Combines GLiNER extraction (stage 1) with KRISSBERT linking (stage 2).
+    Combines GLiNER extraction (stage 1) with linker model linking (stage 2).
     """
-    import json
     import torch
     import numpy as np
+    import pandas as pd
     import torch.nn.functional as F
     from qdrant_client import QdrantClient
     from transformers import AutoModel, AutoTokenizer
 
-    MODEL_NAME = "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
+    # Get linker config
+    linker_config = LINKER_CONFIG[linker_model]
+    collection_name = linker_config["collection"]
+    hf_model = linker_config["hf_model"]
+
     ENT_START = "<ENT>"
     ENT_END = "</ENT>"
     FETCH_LIMIT = 5000
+    FSN_TYPE_ID = "900000000000003001"
 
     # Resolve GLiNER model (local path or HuggingFace ID)
     model_id = resolve_gliner_model(gliner_model)
 
-    print_header("FULL PIPELINE - TEXT MODE")
+    print_header(f"FULL PIPELINE - TEXT MODE ({linker_model.upper()})")
     print(f"\nInput text: {text}")
     print(f"Top-k per entity: {topk}")
     print(f"GLiNER model: {model_id}")
+    print(f"Linker model: {hf_model}")
 
     # ─────────────────────────────────────────────────────────────────────
     # Check Prerequisites
     # ─────────────────────────────────────────────────────────────────────
-    all_ok, missing = check_prerequisites_quick(gliner_model)
+    all_ok, missing = check_prerequisites_quick(gliner_model, linker_model)
     if not all_ok:
         print("\nMissing prerequisites:")
         for m in missing:
@@ -285,7 +346,7 @@ def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_mod
 
         if auto_setup and not gliner_missing:
             print("\nAttempting automatic setup...")
-            if not setup_prerequisites():
+            if not setup_prerequisites(linker_model=linker_model):
                 print("\nSetup failed. Please check the errors above.")
                 return
         elif gliner_missing:
@@ -296,6 +357,22 @@ def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_mod
             print("\nRun setup first:")
             print("  python research/scripts/run_full_pipeline.py --setup")
             return
+
+    # ─────────────────────────────────────────────────────────────────────
+    # Load FSN lookup for displaying Full Specified Names
+    # ─────────────────────────────────────────────────────────────────────
+    fsn_lookup = {}
+    # Load FSN from RF2 file (terms.parquet has stripped semantic tags)
+    RF2_DESC_PATH = PROJECT_ROOT / "research" / "data" / "snomedgraph" / \
+        "SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z" / \
+        "Snapshot" / "Terminology" / "sct2_Description_Snapshot-en_INT_20251101.txt"
+
+    if RF2_DESC_PATH.exists():
+        print("\nLoading FSN lookup from RF2...")
+        desc_df = pd.read_csv(RF2_DESC_PATH, sep="\t", dtype=str, usecols=["conceptId", "term", "typeId", "active"])
+        fsn_df = desc_df[(desc_df["active"] == "1") & (desc_df["typeId"] == FSN_TYPE_ID)]
+        fsn_lookup = dict(zip(fsn_df["conceptId"], fsn_df["term"]))
+        print(f"  Loaded {len(fsn_lookup):,} FSNs")
 
     # ─────────────────────────────────────────────────────────────────────
     # Stage 1: Entity Extraction with GLiNER
@@ -332,18 +409,18 @@ def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_mod
         print(f"  {i}. [{ent['start']:3d}-{ent['end']:3d}] {ent['text']:<30} ({ent['label']})")
 
     # ─────────────────────────────────────────────────────────────────────
-    # Stage 2: SNOMED Linking with KRISSBERT
+    # Stage 2: SNOMED Linking
     # ─────────────────────────────────────────────────────────────────────
-    print_header("STAGE 2: SNOMED Linking (KRISSBERT)")
+    print_header(f"STAGE 2: SNOMED Linking ({linker_model.upper()})")
 
     client = QdrantClient(url=QDRANT_URL, timeout=30)
-    info = client.get_collection(QDRANT_COLLECTION)
-    print(f"Collection: {QDRANT_COLLECTION} ({info.points_count:,} points)")
+    info = client.get_collection(collection_name)
+    print(f"Collection: {collection_name} ({info.points_count:,} points)")
 
-    # Load KRISSBERT
-    print(f"Loading KRISSBERT model...")
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-    model = AutoModel.from_pretrained(MODEL_NAME).to(device).eval()
+    # Load linker model
+    print(f"Loading {linker_model} model: {hf_model}")
+    tokenizer = AutoTokenizer.from_pretrained(hf_model)
+    model = AutoModel.from_pretrained(hf_model).to(device).eval()
 
     # Add entity markers
     special_tokens = [ENT_START, ENT_END]
@@ -382,7 +459,7 @@ def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_mod
 
         # Search
         search_results = client.query_points(
-            collection_name=QDRANT_COLLECTION,
+            collection_name=collection_name,
             query=query_vec.tolist(),
             limit=FETCH_LIMIT,
             with_payload=True,
@@ -397,12 +474,15 @@ def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_mod
             if concept_id not in concept_best or r.score > concept_best[concept_id]["score"]:
                 term = r.payload.get("term")
                 semantic_tag = r.payload.get("semantic_tag")
-                fsn = f"{term} ({semantic_tag})" if semantic_tag else term
+                # Get actual FSN from lookup, fallback to constructed one
+                actual_fsn = fsn_lookup.get(concept_id)
+                if not actual_fsn:
+                    actual_fsn = f"{term} ({semantic_tag})" if semantic_tag else term
                 concept_best[concept_id] = {
                     "concept_id": concept_id,
                     "score": r.score,
                     "term": term,
-                    "fsn": fsn,
+                    "fsn": actual_fsn,
                     "semantic_tag": semantic_tag,
                 }
 
@@ -429,6 +509,7 @@ def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_mod
 
         for i, c in enumerate(res['candidates'], 1):
             print(f"  {i}. {c['fsn']}")
+            print(f"     Matched term: {c['term']}")
             print(f"     ID: {c['concept_id']} | Score: {c['score']:.4f}")
 
     return results
@@ -467,8 +548,8 @@ def main():
     parser.add_argument(
         "--mode",
         choices=["plain", "filtered"],
-        default="filtered",
-        help="Linking mode: plain or filtered (default: filtered)"
+        default="plain",
+        help="Linking mode: plain or filtered (default: plain)"
     )
     parser.add_argument(
         "--gliner-model",
@@ -476,16 +557,31 @@ def main():
         default=None,
         help=f"GLiNER model path or HuggingFace ID (default: {GLINER_HF_MODEL})"
     )
+    parser.add_argument(
+        "--linker-model", "-l",
+        choices=list(LINKER_CONFIG.keys()),
+        default=DEFAULT_LINKER_MODEL,
+        help=f"Linker model to use for Stage 2 (default: {DEFAULT_LINKER_MODEL})"
+    )
+    parser.add_argument(
+        "--ner-model", "-n",
+        choices=list(NER_MODEL_CONFIG.keys()),
+        default=DEFAULT_NER_MODEL,
+        help=f"NER model to use for Stage 1 (default: {DEFAULT_NER_MODEL})"
+    )
     args = parser.parse_args()
+
+    linker_model = args.linker_model
+    ner_model = args.ner_model
 
     # Setup mode
     if args.setup:
-        setup_prerequisites()
+        setup_prerequisites(linker_model=linker_model)
         return
 
     # Text mode
     if args.text:
-        run_text_mode(args.text, args.topk, gliner_model=args.gliner_model)
+        run_text_mode(args.text, args.topk, gliner_model=args.gliner_model, linker_model=linker_model)
         return
 
     # Full pipeline mode
@@ -493,23 +589,23 @@ def main():
 
     print("\n" + "="*70)
     print("  FULL ENTITY LINKING PIPELINE")
-    print("  Stage 1: Span Detection (GLiNER + Dictionary)")
-    print("  Stage 2: SNOMED Linking (KRISSBERT + Qdrant)")
+    print(f"  Stage 1: Span Detection ({ner_model.upper()} + Dictionary)")
+    print(f"  Stage 2: SNOMED Linking ({linker_model.upper()} + Qdrant)")
     print("="*70)
 
     # Stage 1: Span Detection
     if not args.skip_stage1:
-        print_header("STAGE 1: Span Detection")
+        print_header(f"STAGE 1: Span Detection ({ner_model.upper()})")
 
         if not STAGE1_SCRIPT.exists():
             print(f"ERROR: Stage 1 script not found: {STAGE1_SCRIPT}")
             sys.exit(1)
 
-        stage1_cmd = ["python", str(STAGE1_SCRIPT)]
+        stage1_cmd = ["python", str(STAGE1_SCRIPT), "--ner-model", ner_model]
         if args.gliner_model:
             stage1_cmd.extend(["--model", args.gliner_model])
 
-        if not run_cmd(stage1_cmd, "Running stage 1 pipeline..."):
+        if not run_cmd(stage1_cmd, f"Running stage 1 pipeline with {ner_model}..."):
             print("\nERROR: Stage 1 failed")
             sys.exit(1)
     else:
@@ -520,7 +616,7 @@ def main():
         print(f"Using: {STAGE1_OUTPUT}")
 
     # Stage 2: SNOMED Linking
-    print_header("STAGE 2: SNOMED Linking")
+    print_header(f"STAGE 2: SNOMED Linking ({linker_model.upper()})")
 
     if not STAGE2_SCRIPT.exists():
         print(f"ERROR: Stage 2 script not found: {STAGE2_SCRIPT}")
@@ -532,10 +628,11 @@ def main():
         "--output", str(output_path),
         "--topk", str(args.topk),
         "--mode", args.mode,
+        "--linker-model", linker_model,
         "--skip-qdrant-start",
     ]
 
-    if not run_cmd(stage2_cmd, "Running stage 2 pipeline..."):
+    if not run_cmd(stage2_cmd, f"Running stage 2 pipeline with {linker_model}..."):
         print("\nERROR: Stage 2 failed")
         sys.exit(1)
 

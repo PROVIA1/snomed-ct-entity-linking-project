@@ -25,7 +25,7 @@ import torch.nn.functional as F
 from tqdm import tqdm
 from transformers import AutoTokenizer, AutoModel
 from qdrant_client import QdrantClient
-from qdrant_client.models import SparseVector, QueryRequest, Query, Prefetch, SearchRequest, Filter, FieldCondition, MatchAny
+from qdrant_client.models import SparseVector, QueryRequest, Prefetch, Filter, FieldCondition, MatchAny
 
 # Clinical note section headers for MIMIC (same as indexing)
 SECTION_HEADINGS = [
@@ -75,20 +75,6 @@ def get_section_for_span(sections: dict, start: int, end: int) -> Optional[str]:
         if start >= sec_start and end <= sec_end:
             return section_name
     return None
-
-
-def augment_term_by_section(term: str, section: Optional[str]) -> str:
-    """Augment term based on section context (same as indexing)."""
-    if section == "Allergies:":
-        return ("Allergy to " + term + " finding").lower().capitalize()
-    elif section == "Chief Complaint:":
-        return ("Disorder of " + term).lower().capitalize()
-    elif section == "Major Surgical or Invasive Procedure:":
-        return (term + " procedure").lower().capitalize()
-    elif len(term) <= 4 and term.isupper():
-        return term  # Keep acronyms
-    else:
-        return term.lower().capitalize()
 
 
 def clean_mention(text: str) -> Optional[str]:
@@ -439,14 +425,8 @@ def main():
     ap.add_argument("--dense-weight", type=float, default=0.7,
                     help="Weight for dense vector if not using RRF (ignored if --use-rrf)")
 
-    # Section-aware augmentation
-    ap.add_argument("--use-section-augmentation", action="store_true", default=True,
-                    help="Apply section-aware term augmentation to queries (matches indexing)")
-    ap.add_argument("--no-section-augmentation", action="store_false", dest="use_section_augmentation",
-                    help="Disable section-aware augmentation")
-
     # Section-based disambiguation
-    ap.add_argument("--section-margin", type=float, default=0.005,
+    ap.add_argument("--section-margin", type=float, default=0,
                     help="Score margin for section-based tiebreaking (0 to disable)")
 
     # Semantic tag soft filtering (uses entity_type from GLiNER if available)
@@ -513,7 +493,6 @@ def main():
     print(f"Collection mode: {'HYBRID (dense + sparse)' if is_hybrid else 'DENSE-ONLY'}")
     if is_hybrid:
         print(f"Hybrid fusion: {'RRF' if args.use_rrf else f'weighted (dense={args.dense_weight:.2f})'}")
-    print(f"Section augmentation: {'enabled' if args.use_section_augmentation else 'disabled'}")
     print(f"Section tiebreaking: {'margin=' + str(args.section_margin) if args.section_margin > 0 else 'disabled'}")
     if args.type_filter:
         print(f"Semantic tag filtering: TYPE-FILTER (search-time filter, fallback if <{args.type_filter_min} results)")
@@ -538,9 +517,9 @@ def main():
     elif args.tag_margin > 0 or args.type_first or args.type_filter:
         print(f"\nNo entity_type column found - semantic tag filtering disabled")
 
-    # Pre-compute sections for each note (for section-aware augmentation)
+    # Pre-compute sections for each note (for section-based tiebreaking)
     note_sections = {}
-    if args.use_section_augmentation:
+    if args.section_margin > 0:
         print("\nExtracting sections from notes...")
         for note_id, text in tqdm(note_text.items(), desc="Parsing sections"):
             if text:
@@ -563,16 +542,13 @@ def main():
             if raw is None:
                 return None, None, None
 
-            # Get section for this span
+            # Get section for this span (for tiebreaking)
             section = None
-            if args.use_section_augmentation:
+            if args.section_margin > 0:
                 sections = note_sections.get(str(row["note_id"]), {})
                 section = get_section_for_span(sections, s, e)
 
-            # Augment based on section (same as indexing)
-            augmented = augment_term_by_section(raw, section) if args.use_section_augmentation else raw
-
-            return raw, augmented, section
+            return raw, raw, section
         except Exception:
             return None, None, None
 
@@ -586,7 +562,7 @@ def main():
 
     print(f"Rows after slicing+cleaning: {len(pred):,}")
 
-    if args.use_section_augmentation:
+    if args.section_margin > 0:
         section_counts = pred["section"].value_counts(dropna=False)
         print(f"\nSection distribution (top 10):")
         print(section_counts.head(10))

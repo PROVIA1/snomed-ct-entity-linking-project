@@ -1,18 +1,9 @@
 #!/usr/bin/env python3
 """
-Aho-Corasick Surface Form Spotter for SNOMED Entity Linking - Stage 1
-======================================================================
+Aho-Corasick dictionary-based span detection.
 
 Extracts surface forms from training annotations and spots them in test notes.
-This is ONLY for span detection - no concept linking.
-
-Key design:
-- Normalizes BOTH patterns AND search text (whitespace collapsed to single space)
-- Tracks original character positions for accurate span output  
-- Configurable word boundary characters
-
-Usage:
-    python ahocorasick_spotter.py [--min-length N] [--no-word-boundary]
+Normalizes whitespace and tracks original character positions.
 """
 
 import argparse

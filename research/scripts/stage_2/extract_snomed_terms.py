@@ -51,6 +51,20 @@ def find_description_file(rf2_root: Path) -> Path:
     return english[0] if english else candidates[0]
 
 
+def find_concept_file(rf2_root: Path) -> Path:
+    """Find RF2 Concept file, preferring Snapshot."""
+    concept_files = sorted(rf2_root.rglob("*_Concept_*.txt"))
+    if not concept_files:
+        raise FileNotFoundError(f"No '*_Concept_*.txt' file found under {rf2_root}")
+
+    snapshot_files = [
+        p for p in concept_files
+        if ("snapshot" in p.name.lower())
+        or any("snapshot" in part.lower() for part in p.parts)
+    ]
+    return snapshot_files[0] if snapshot_files else concept_files[0]
+
+
 
 def extract_semantic_tag(term: str) -> str | None:
     """'Myocardial infarction (disorder)' -> 'disorder'"""
@@ -87,6 +101,16 @@ def main():
     if ACTIVE_ONLY and "active" in df.columns:
         df = df[df["active"] == "1"]
 
+    # Filter to only active concepts (not just active descriptions)
+    if ACTIVE_ONLY:
+        concept_path = find_concept_file(RF2_ROOT)
+        print(f"Using Concept file:\n  {concept_path}")
+        concepts = pd.read_csv(concept_path, sep="\t", dtype=str, usecols=["id", "active"])
+        active_concept_ids = set(concepts[concepts["active"] == "1"]["id"])
+        before = len(df)
+        df = df[df["conceptId"].isin(active_concept_ids)]
+        print(f"Filtered to active concepts: {before:,} → {len(df):,}")
+
     if LANG and "languageCode" in df.columns:
         df = df[df["languageCode"] == LANG]
 
@@ -114,7 +138,7 @@ def main():
     df = df[df["semantic_tag"].isin(CONCEPT_TYPE_SUBSET)]
     print(f"Filtered by semantic_tag: {before:,} → {len(df):,}")
 
-    # Clean terms 
+    # Clean terms
     is_fsn = df["desc_type_id"] == FSN_TYPE
     df.loc[is_fsn, "term"] = df.loc[is_fsn, "term"].apply(strip_semantic_tag)
 

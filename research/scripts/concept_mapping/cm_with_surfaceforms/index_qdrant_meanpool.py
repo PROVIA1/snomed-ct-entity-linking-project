@@ -484,10 +484,8 @@ def load_mentions_df() -> pd.DataFrame:
     merged = merged[~merged["section"].isin(NOISY_SECTIONS)].copy()
     print(f"Filtered out {noisy_count:,} mentions from noisy sections ({total_before:,} -> {len(merged):,})")
 
-    merged["term"] = merged.apply(
-        lambda row: augment_term_by_section(row["term_raw"], row["section"]),
-        axis=1
-    )
+    # Use raw term without section-based augmentation
+    merged["term"] = merged["term_raw"]
 
     section_counts = merged["section"].value_counts(dropna=False)
     print(f"Section distribution (top 10):\n{section_counts.head(10)}")
