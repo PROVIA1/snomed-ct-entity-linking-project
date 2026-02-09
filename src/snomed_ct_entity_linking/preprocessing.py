@@ -188,6 +188,29 @@ def _is_blacklisted(text: str, blacklist: set[str]) -> bool:
     return _normalize(text) in blacklist
 
 
+def _is_header_label(text: str, section_headers: list[str]) -> bool:
+    """Check if text is a section header label.
+
+    Checks if the normalized text (with trailing colon stripped) matches
+    any section header. This catches cases like "allergies" or "allergies:"
+    being predicted as clinical entities.
+
+    Args:
+        text: The span text to check.
+        section_headers: List of section header strings.
+
+    Returns:
+        True if text matches a section header (with or without colon).
+    """
+    # Normalize and strip trailing colon for matching
+    normalized = text.lower().strip().rstrip(":")
+
+    # Build header set with colons stripped (done each call, could be cached)
+    header_set = {h.lower().strip().rstrip(":") for h in section_headers}
+
+    return normalized in header_set
+
+
 # =============================================================================
 # Section Detection
 # =============================================================================
@@ -371,6 +394,17 @@ class SpanFilter:
                 (
                     "blacklisted",
                     lambda s, _, bl=cfg.blacklist: _is_blacklisted(s.get("text", ""), bl),
+                )
+            )
+
+        # Check if span text IS a header label (exact match)
+        if cfg.filter_headers:
+            self._filters.append(
+                (
+                    "header_label",
+                    lambda s, _, headers=cfg.section_headers: _is_header_label(
+                        s.get("text", ""), headers
+                    ),
                 )
             )
 

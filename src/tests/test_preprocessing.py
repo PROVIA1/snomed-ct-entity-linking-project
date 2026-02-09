@@ -7,6 +7,7 @@ from snomed_ct_entity_linking.preprocessing import (
     SpanFilterConfig,
     _is_anon,
     _is_digits_only,
+    _is_header_label,
     _is_lab_value_pattern,
     _is_punct_or_space,
     _is_stopword,
@@ -106,6 +107,24 @@ class TestHelperFunctions:
         assert not _is_lab_value_pattern("diabetes")
         assert not _is_lab_value_pattern("123")
         assert not _is_lab_value_pattern("-139")  # No prefix
+
+    def test_is_header_label_exact_match(self):
+        """Exact header matches are detected."""
+        headers = ["allergies:", "past medical history:"]
+        assert _is_header_label("allergies:", headers)
+        assert _is_header_label("past medical history:", headers)
+
+    def test_is_header_label_case_insensitive(self):
+        """Header matching is case-insensitive."""
+        headers = ["allergies:"]
+        assert _is_header_label("ALLERGIES:", headers)
+        assert _is_header_label("Allergies:", headers)
+
+    def test_is_header_label_non_header(self):
+        """Non-headers are not matched."""
+        headers = ["allergies:", "past medical history:"]
+        assert not _is_header_label("diabetes", headers)
+        assert not _is_header_label("allergy", headers)  # Close but not exact
 
 
 class TestSpanFilterConfig:
@@ -253,16 +272,15 @@ class TestSpanFilter:
         assert dropped[0]["drop_reason"] == "lab_value_pattern"
 
     def test_filter_removes_header_labels(self):
-        """Spans overlapping headers are filtered."""
+        """Spans matching header text are filtered."""
         config = SpanFilterConfig(
             filter_headers=True,
             filter_stopwords=False,
             filter_excluded_sections=False,
-            header_overlap_threshold=0.8,
         )
         f = SpanFilter(config)
 
-        # Create a span that exactly matches a header
+        # Create a span that exactly matches a header text
         spans = [
             {"note_id": "1", "start": 0, "end": 10, "text": "allergies:"},
             {"note_id": "1", "start": 20, "end": 25, "text": "valid"},
@@ -272,7 +290,8 @@ class TestSpanFilter:
         kept, dropped = f.filter(spans, notes)
         assert len(kept) == 1
         assert kept[0]["text"] == "valid"
-        assert dropped[0]["drop_reason"] == "header_overlap"
+        # Caught by header_label (text match) before header_overlap (position)
+        assert dropped[0]["drop_reason"] == "header_label"
 
     def test_filter_respects_excluded_sections(self):
         """Spans in excluded sections are filtered."""

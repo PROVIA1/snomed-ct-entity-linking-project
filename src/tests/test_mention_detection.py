@@ -1,4 +1,7 @@
+from unittest.mock import MagicMock, patch
+
 import pytest
+
 from snomed_ct_entity_linking.types import GlinerPrediction
 from snomed_ct_entity_linking.utils import (
     clean_mention_whitespace,
@@ -8,7 +11,7 @@ from snomed_ct_entity_linking.utils import (
     normalize_whitespace,
     build_normalization_map,
 )
-from snomed_ct_entity_linking.mention_detection import AhoCorasickSpotter
+from snomed_ct_entity_linking.mention_detection import AhoCorasickSpotter, Gliner
 from snomed_ct_entity_linking.data import extract_surface_forms
 
 
@@ -199,3 +202,121 @@ class TestAhoCorasickSpotter:
         # Forgot to call build()
         with pytest.raises(RuntimeError, match="not built"):
             spotter.spot("test text")
+
+
+class TestGliner:
+    """Tests for Gliner class using mocked model."""
+
+    @pytest.fixture
+    def mock_gliner_model(self):
+        """Create a mock GLiNER model."""
+        mock_model = MagicMock()
+        mock_model.predict_entities = MagicMock(return_value=[])
+        return mock_model
+
+    @patch("snomed_ct_entity_linking.mention_detection.GLiNER")
+    @patch("snomed_ct_entity_linking.mention_detection.load_config")
+    def test_uses_explicit_model_path(self, mock_config, mock_gliner_cls):
+        """Explicit model_path parameter is used over config."""
+        mock_config.return_value.models.gliner = "config/default/path"
+        mock_gliner_cls.from_pretrained.return_value = MagicMock()
+
+        gliner = Gliner(model_path="explicit/model/path")
+
+        assert gliner.model_path == "explicit/model/path"
+        mock_gliner_cls.from_pretrained.assert_called_once_with("explicit/model/path")
+
+    @patch("snomed_ct_entity_linking.mention_detection.GLiNER")
+    @patch("snomed_ct_entity_linking.mention_detection.load_config")
+    def test_falls_back_to_config_path(self, mock_config, mock_gliner_cls):
+        """Falls back to config path when model_path is None."""
+        mock_config.return_value.models.gliner = "config/default/path"
+        mock_gliner_cls.from_pretrained.return_value = MagicMock()
+
+        gliner = Gliner(model_path=None)
+
+        assert gliner.model_path == "config/default/path"
+        mock_gliner_cls.from_pretrained.assert_called_once_with("config/default/path")
+
+    @patch("snomed_ct_entity_linking.mention_detection.GLiNER")
+    @patch("snomed_ct_entity_linking.mention_detection.load_config")
+    def test_stores_threshold(self, mock_config, mock_gliner_cls):
+        """Threshold parameter is stored correctly."""
+        mock_config.return_value.models.gliner = "path"
+        mock_gliner_cls.from_pretrained.return_value = MagicMock()
+
+        gliner = Gliner(model_path="path", threshold=0.7)
+
+        assert gliner.threshold == 0.7
+
+    @patch("snomed_ct_entity_linking.mention_detection.GLiNER")
+    @patch("snomed_ct_entity_linking.mention_detection.load_config")
+    def test_predict_returns_empty_for_empty_text(self, mock_config, mock_gliner_cls):
+        """Predict returns empty list for empty or whitespace-only text."""
+        mock_config.return_value.models.gliner = "path"
+        mock_model = MagicMock()
+        mock_gliner_cls.from_pretrained.return_value = mock_model
+
+        gliner = Gliner(model_path="path")
+
+        assert gliner.predict("", ["label"]) == []
+        assert gliner.predict("   ", ["label"]) == []
+        assert gliner.predict(None, ["label"]) == []
+
+    @patch("snomed_ct_entity_linking.mention_detection.GLiNER")
+    @patch("snomed_ct_entity_linking.mention_detection.load_config")
+    def test_predict_extracts_entities(self, mock_config, mock_gliner_cls):
+        """Predict extracts and returns entities from model."""
+        mock_config.return_value.models.gliner = "path"
+        mock_model = MagicMock()
+        mock_model.predict_entities.return_value = [
+            {"start": 12, "end": 20, "text": "diabetes", "label": "finding", "score": 0.95},
+        ]
+        mock_gliner_cls.from_pretrained.return_value = mock_model
+
+        gliner = Gliner(model_path="path", threshold=0.5)
+        text = "Patient has diabetes mellitus."
+        results = gliner.predict(text, ["finding"])
+
+        assert len(results) == 1
+        assert results[0].text == "diabetes"
+        assert results[0].label == "finding"
+        assert results[0].score == 0.95
+
+    @patch("snomed_ct_entity_linking.mention_detection.GLiNER")
+    @patch("snomed_ct_entity_linking.mention_detection.load_config")
+    def test_predict_prunes_overlapping_spans(self, mock_config, mock_gliner_cls):
+        """Overlapping predictions are pruned, keeping longest."""
+        mock_config.return_value.models.gliner = "path"
+        mock_model = MagicMock()
+        mock_model.predict_entities.return_value = [
+            {"start": 0, "end": 5, "text": "chest", "label": "body", "score": 0.8},
+            {"start": 0, "end": 10, "text": "chest pain", "label": "finding", "score": 0.9},
+        ]
+        mock_gliner_cls.from_pretrained.return_value = mock_model
+
+        gliner = Gliner(model_path="path")
+        results = gliner.predict("chest pain is severe", ["finding", "body"])
+
+        assert len(results) == 1
+        assert results[0].text == "chest pain"
+
+    @patch("snomed_ct_entity_linking.mention_detection.GLiNER")
+    @patch("snomed_ct_entity_linking.mention_detection.load_config")
+    def test_predict_handles_whitespace_in_mentions(self, mock_config, mock_gliner_cls):
+        """Whitespace in mentions is normalized."""
+        mock_config.return_value.models.gliner = "path"
+        mock_model = MagicMock()
+        mock_model.predict_entities.return_value = [
+            {"start": 0, "end": 12, "text": "type  2\n dm", "label": "finding", "score": 0.9},
+        ]
+        mock_gliner_cls.from_pretrained.return_value = mock_model
+
+        gliner = Gliner(model_path="path")
+        text = "type  2\n dm is common"
+        results = gliner.predict(text, ["finding"])
+
+        assert len(results) == 1
+        # clean_mention_whitespace normalizes internal whitespace
+        assert "  " not in results[0].text
+        assert "\n" not in results[0].text

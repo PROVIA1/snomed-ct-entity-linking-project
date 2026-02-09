@@ -19,13 +19,12 @@ class Gliner:
 
     def __init__(
             self,
-            model_path: str,
+            model_path: str | None = None,
             threshold: float = 0.5
     ):
-
-        self.model_path = load_config().models.gliner
+        self.model_path = model_path or load_config().models.gliner
         self.device = get_device()
-        self.model = self._load_model(model_path)
+        self.model = self._load_model(self.model_path)
         self.threshold = threshold
    
     def _load_model(self, model_path: str) -> GLiNER:
