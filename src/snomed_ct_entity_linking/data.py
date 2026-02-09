@@ -44,6 +44,12 @@ DEFAULT_SEMANTIC_TAGS = {
     "cell structure",
 }
 
+# SNOMED CT hierarchy root concept IDs
+BODY_STRUCTURE_ROOT = 123037004
+PROCEDURE_ROOT = 71388002
+CLINICAL_FINDING_ROOT = 404684003
+ISA_RELATIONSHIP_TYPE = 116680003
+
 
 def extract_hierarchy(concept_name: str) -> str | None:
     """Extract hierarchy from concept name, e.g. 'Diabetes (disorder)' -> 'disorder'."""
@@ -318,6 +324,301 @@ def load_terms_from_parquet(parquet_path: str | Path) -> list[dict]:
 
     table = pq.read_table(parquet_path)
     return table.to_pylist()
+
+
+# =============================================================================
+# SNOMED RF2 Loading (for hierarchy traversal and annotation cleaning)
+# =============================================================================
+
+
+def load_snomed_concepts(path: str | Path) -> set[int]:
+    """
+    Load active SNOMED CT concept IDs from RF2 Concept file.
+
+    Args:
+        path: Path to sct2_Concept_*.txt file
+
+    Returns:
+        Set of active concept IDs as integers
+
+    Raises:
+        FileNotFoundError: If file doesn't exist
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"SNOMED concepts file not found: {path}")
+
+    active_concepts = set()
+    with open(path, 'r', encoding='utf-8') as file:
+        reader = csv.DictReader(file, delimiter='\t')
+        for row in reader:
+            if row['active'] == '1':
+                active_concepts.add(int(row['id']))
+
+    return active_concepts
+
+
+def load_snomed_relationships(
+    path: str | Path,
+    active_concepts: set[int] | None = None,
+    type_id: int | None = None,
+) -> list[dict]:
+    """
+    Load SNOMED CT relationships from RF2 Relationship file.
+
+    Args:
+        path: Path to sct2_Relationship_*.txt file
+        active_concepts: Optional set of active concept IDs to filter by
+        type_id: Optional relationship type ID to filter by (e.g., ISA_RELATIONSHIP_TYPE)
+
+    Returns:
+        List of dicts with keys: source_id (int), destination_id (int), type_id (int)
+
+    Raises:
+        FileNotFoundError: If file doesn't exist
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"SNOMED relationships file not found: {path}")
+
+    relationships = []
+    with open(path, 'r', encoding='utf-8') as file:
+        reader = csv.DictReader(file, delimiter='\t')
+        for row in reader:
+            if row['active'] != '1':
+                continue
+
+            source_id = int(row['sourceId'])
+            destination_id = int(row['destinationId'])
+            rel_type_id = int(row['typeId'])
+
+            # Filter by type if specified
+            if type_id is not None and rel_type_id != type_id:
+                continue
+
+            # Filter by active concepts if specified
+            if active_concepts is not None:
+                if source_id not in active_concepts or destination_id not in active_concepts:
+                    continue
+
+            relationships.append({
+                'source_id': source_id,
+                'destination_id': destination_id,
+                'type_id': rel_type_id,
+            })
+
+    return relationships
+
+
+def build_parent_map(relationships: list[dict]) -> dict[int, set[int]]:
+    """
+    Build child -> parents mapping from IS-A relationships.
+
+    Args:
+        relationships: List of relationship dicts from load_snomed_relationships()
+
+    Returns:
+        Dict mapping child concept ID to set of parent concept IDs
+    """
+    parent_map: dict[int, set[int]] = {}
+    for rel in relationships:
+        child = rel['source_id']
+        parent = rel['destination_id']
+        if child not in parent_map:
+            parent_map[child] = set()
+        parent_map[child].add(parent)
+    return parent_map
+
+
+def get_descendants(root_id: int, parent_map: dict[int, set[int]]) -> set[int]:
+    """
+    Get all descendants of a concept using BFS traversal.
+
+    Args:
+        root_id: Root concept ID to find descendants of
+        parent_map: Child -> parents mapping from build_parent_map()
+
+    Returns:
+        Set of all descendant concept IDs (not including root)
+    """
+    # Build reverse map: parent -> children
+    child_map: dict[int, set[int]] = {}
+    for child, parents in parent_map.items():
+        for parent in parents:
+            if parent not in child_map:
+                child_map[parent] = set()
+            child_map[parent].add(child)
+
+    # BFS to find all descendants
+    descendants = set()
+    queue = [root_id]
+
+    while queue:
+        current = queue.pop(0)
+        for child in child_map.get(current, set()):
+            if child not in descendants:
+                descendants.add(child)
+                queue.append(child)
+
+    return descendants
+
+
+def get_clinical_hierarchy_sets(
+    concept_file: str | Path,
+    relationship_file: str | Path,
+) -> tuple[set[int], set[int], set[int], set[int]]:
+    """
+    Load SNOMED RF2 files and compute the three clinical hierarchy sets.
+
+    This is the core function for annotation cleaning - it identifies which
+    concepts belong to Procedure, Clinical Finding, or Body Structure hierarchies.
+
+    Args:
+        concept_file: Path to sct2_Concept_*.txt file
+        relationship_file: Path to sct2_Relationship_*.txt file
+
+    Returns:
+        Tuple of (active_concepts, procedure_set, finding_set, body_set)
+        Each set contains concept IDs as integers.
+    """
+    # Load active concepts
+    active_concepts = load_snomed_concepts(concept_file)
+
+    # Load IS-A relationships
+    relationships = load_snomed_relationships(
+        relationship_file,
+        active_concepts=active_concepts,
+        type_id=ISA_RELATIONSHIP_TYPE,
+    )
+
+    # Build parent map
+    parent_map = build_parent_map(relationships)
+
+    # Compute hierarchy descendants
+    procedure_set = get_descendants(PROCEDURE_ROOT, parent_map) | {PROCEDURE_ROOT}
+    finding_set = get_descendants(CLINICAL_FINDING_ROOT, parent_map) | {CLINICAL_FINDING_ROOT}
+    body_set = get_descendants(BODY_STRUCTURE_ROOT, parent_map) | {BODY_STRUCTURE_ROOT}
+
+    return active_concepts, procedure_set, finding_set, body_set
+
+
+def clean_annotations(
+    annotations: list[dict],
+    active_concepts: set[int],
+    procedure_set: set[int],
+    finding_set: set[int],
+    body_set: set[int],
+) -> list[dict]:
+    """
+    Filter annotations to keep only active concepts in clinical hierarchies.
+
+    Removes annotations for:
+    - Inactive/deprecated concepts
+    - Concepts not in Procedure, Clinical Finding, or Body Structure hierarchies
+
+    Args:
+        annotations: List of annotation dicts with 'concept_id' key
+        active_concepts: Set of active concept IDs
+        procedure_set: Set of Procedure hierarchy concept IDs
+        finding_set: Set of Clinical Finding hierarchy concept IDs
+        body_set: Set of Body Structure hierarchy concept IDs
+
+    Returns:
+        Filtered list of annotations (original dicts, not copied)
+    """
+    cleaned = []
+    for annotation in annotations:
+        try:
+            concept_id = int(annotation['concept_id'])
+        except (ValueError, TypeError):
+            continue
+
+        # Skip inactive concepts
+        if concept_id not in active_concepts:
+            continue
+
+        # Keep only concepts in clinical hierarchies
+        if concept_id in procedure_set or concept_id in finding_set or concept_id in body_set:
+            cleaned.append(annotation)
+
+    return cleaned
+
+
+# =============================================================================
+# Helper Loaders (Blacklist, Entity Types)
+# =============================================================================
+
+
+def load_blacklist(path: str | Path) -> set[str]:
+    """
+    Load blacklist terms from JSON file.
+
+    Supports two formats:
+    - List: ["term1", "term2", ...]
+    - Dict with 'blacklist' key: {"blacklist": ["term1", ...]}
+
+    Args:
+        path: Path to blacklist JSON file
+
+    Returns:
+        Set of lowercase blacklist terms
+
+    Raises:
+        FileNotFoundError: If file doesn't exist
+        ValueError: If JSON format is invalid
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Blacklist file not found: {path}")
+
+    with open(path, 'r', encoding='utf-8') as file:
+        data = json.load(file)
+
+    if isinstance(data, list):
+        return set(term.lower().strip() for term in data)
+    elif isinstance(data, dict) and 'blacklist' in data:
+        return set(term.lower().strip() for term in data['blacklist'])
+    else:
+        raise ValueError("Invalid blacklist format: expected list or dict with 'blacklist' key")
+
+
+def load_entity_types(path: str | Path) -> list[str]:
+    """
+    Load entity types from JSON file (e.g., for GLiNER).
+
+    Args:
+        path: Path to entity_types.json file
+
+    Returns:
+        List of entity type strings
+
+    Raises:
+        FileNotFoundError: If file doesn't exist
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Entity types file not found: {path}")
+
+    with open(path, 'r', encoding='utf-8') as file:
+        return json.load(file)
+
+
+def save_annotations(annotations: list[dict], path: str | Path) -> None:
+    """
+    Save annotations to CSV file.
+
+    Args:
+        annotations: List of annotation dicts with note_id, start, end, concept_id
+        path: Output path for CSV file
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    fieldnames = ['note_id', 'start', 'end', 'concept_id']
+    with open(path, 'w', encoding='utf-8', newline='') as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames, extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(annotations)
 
 
 # =============================================================================
