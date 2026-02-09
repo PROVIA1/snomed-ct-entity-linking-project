@@ -622,6 +622,55 @@ def save_annotations(annotations: list[dict], path: str | Path) -> None:
 
 
 # =============================================================================
+# Surface Form Extraction (for Dictionary-based NER)
+# =============================================================================
+
+
+def extract_surface_forms(
+    notes: list[dict],
+    annotations: list[dict],
+    min_length: int = 1,
+) -> set[str]:
+    """
+    Extract unique surface forms from training annotations.
+
+    Surface forms are normalized (whitespace collapsed) and lowercased.
+    Used to build Aho-Corasick automaton for dictionary-based NER.
+
+    Args:
+        notes: List of note dicts with 'note_id' and 'text' keys
+        annotations: List of annotation dicts with 'note_id', 'start', 'end' keys
+        min_length: Minimum length of surface form to include (default: 1)
+
+    Returns:
+        Set of unique normalized lowercase surface forms
+    """
+    # Build note lookup
+    note_text = {note['note_id']: note['text'] for note in notes}
+
+    surface_forms: set[str] = set()
+
+    for annotation in annotations:
+        text = note_text.get(annotation['note_id'], '')
+        start = annotation['start']
+        end = annotation['end']
+
+        # Validate bounds
+        if start < 0 or end > len(text) or start >= end:
+            continue
+
+        # Extract and normalize mention
+        mention = text[start:end]
+        # Normalize whitespace and lowercase
+        normalized = re.sub(r'\s+', ' ', mention).strip().lower()
+
+        if len(normalized) >= min_length and normalized:
+            surface_forms.add(normalized)
+
+    return surface_forms
+
+
+# =============================================================================
 # PhysioNet Clinical Notes and Annotations
 # =============================================================================
 

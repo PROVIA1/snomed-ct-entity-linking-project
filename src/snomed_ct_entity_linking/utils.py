@@ -1,9 +1,64 @@
 import re
-from typing import List, Tuple, Dict
+from typing import List, Tuple, Dict, Set
 
 import torch
 
 from .types import GlinerPrediction
+
+
+# =============================================================================
+# Text Normalization (for Aho-Corasick matching)
+# =============================================================================
+
+
+def normalize_whitespace(text: str) -> str:
+    """Normalize all whitespace (newlines, tabs, multiple spaces) to single space."""
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def build_normalization_map(text: str) -> Tuple[str, List[int]]:
+    """
+    Normalize text and build a mapping from normalized positions back to original.
+
+    Clinical notes often have embedded newlines/tabs that should match patterns
+    with single spaces. This function collapses whitespace while tracking
+    the original character positions.
+
+    Args:
+        text: Original text with arbitrary whitespace
+
+    Returns:
+        normalized_text: Text with whitespace normalized (multiple ws -> single space)
+        position_map: List where position_map[norm_idx] = original_idx
+    """
+    normalized = []
+    position_map = []
+
+    i = 0
+    prev_was_space = False
+
+    while i < len(text):
+        char = text[i]
+
+        if char in ' \t\n\r':
+            if not prev_was_space:
+                normalized.append(' ')
+                position_map.append(i)
+                prev_was_space = True
+        else:
+            normalized.append(char)
+            position_map.append(i)
+            prev_was_space = False
+
+        i += 1
+
+    return ''.join(normalized), position_map
+
+
+# =============================================================================
+# Device Detection
+# =============================================================================
+
 
 def get_device() -> str:                                                                                                                                                                                                                                       
     if torch.cuda.is_available():                                                                                                                                                                                                                              
