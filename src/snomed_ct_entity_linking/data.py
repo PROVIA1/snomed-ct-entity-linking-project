@@ -4,6 +4,9 @@ import json
 import re
 import sys
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+
 # SNOMED RF2 files have very large text definition fields
 csv.field_size_limit(sys.maxsize)
 
@@ -25,13 +28,37 @@ TOPLEVEL_TO_SHORT = {
 }
 
 PREFERRED_TERM_TYPE_ID = "900000000000003001"
+FSN_TYPE_ID = "900000000000003001"  # Fully Specified Name
+SYNONYM_TYPE_ID = "900000000000013009"  # Synonym
+
 HIERARCHY_PATTERN = re.compile(r'\(([^()]+)\)$')
+
+# Semantic tags to include for term extraction (clinical concepts)
+DEFAULT_SEMANTIC_TAGS = {
+    "procedure",
+    "body structure",
+    "finding",
+    "disorder",
+    "morphologic abnormality",
+    "regime/therapy",
+    "cell structure",
+}
 
 
 def extract_hierarchy(concept_name: str) -> str | None:
     """Extract hierarchy from concept name, e.g. 'Diabetes (disorder)' -> 'disorder'."""
     match = HIERARCHY_PATTERN.search(concept_name)
     return match.group(1) if match else None
+
+
+def strip_semantic_tag(term: str) -> str:
+    """Strip semantic tag from FSN, e.g. 'Diabetes (disorder)' -> 'Diabetes'."""
+    return re.sub(r"\s*\([^)]+\)$", "", term).strip()
+
+
+def has_parentheses(term: str) -> bool:
+    """Check if term contains parentheses (used to filter noisy synonyms)."""
+    return "(" in term or ")" in term
 
 
 def create_concept_type_mappings(
@@ -141,4 +168,131 @@ def add_concept_class(
         classified_annotations.append(classified_annotation)
 
     return classified_annotations
+
+
+def extract_snomed_terms(
+    concept_file: str | Path,
+    description_file: str | Path,
+    semantic_tags: set[str] | None = None,
+    language: str = "en",
+) -> list[dict]:
+    """
+    Extract SNOMED CT terms from RF2 files for indexing.
+
+    Filters to active concepts in specified semantic types, cleans terms
+    (strips FSN semantic tags, removes noisy synonyms with parentheses).
+
+    Args:
+        concept_file: Path to sct2_Concept_*.txt file
+        description_file: Path to sct2_Description_*.txt file
+        semantic_tags: Set of semantic tags to include (default: clinical concepts)
+        language: Language code to filter by (default: "en")
+
+    Returns:
+        List of dicts with keys: concept_id, term, desc_type_id, semantic_tag
+    """
+    concept_file = Path(concept_file)
+    description_file = Path(description_file)
+    semantic_tags = semantic_tags or DEFAULT_SEMANTIC_TAGS
+
+    # Load active concept IDs
+    active_concept_ids = set()
+    with open(concept_file, 'r', encoding='utf-8') as file:
+        reader = csv.DictReader(file, delimiter='\t')
+        for row in reader:
+            if row['active'] == '1':
+                active_concept_ids.add(row['id'])
+
+    # First pass: build concept_id -> semantic_tag lookup from FSN terms
+    concept_to_semantic_tag: dict[str, str] = {}
+    with open(description_file, 'r', encoding='utf-8') as file:
+        reader = csv.DictReader(file, delimiter='\t')
+        for row in reader:
+            if row['active'] != '1':
+                continue
+            if row['typeId'] != FSN_TYPE_ID:
+                continue
+            if row['conceptId'] not in active_concept_ids:
+                continue
+
+            semantic_tag = extract_hierarchy(row['term'])
+            if semantic_tag:
+                concept_to_semantic_tag[row['conceptId']] = semantic_tag.lower().strip()
+
+    # Second pass: collect all terms with their semantic tags
+    terms: list[dict] = []
+    seen = set()  # (concept_id, term) for deduplication
+
+    with open(description_file, 'r', encoding='utf-8') as file:
+        reader = csv.DictReader(file, delimiter='\t')
+        for row in reader:
+            concept_id = row['conceptId']
+            is_active = row['active'] == '1'
+            is_active_concept = concept_id in active_concept_ids
+            matches_language = row.get('languageCode', 'en') == language
+
+            if not (is_active and is_active_concept and matches_language):
+                continue
+
+            # Get semantic tag from lookup
+            semantic_tag = concept_to_semantic_tag.get(concept_id)
+            if not semantic_tag or semantic_tag not in semantic_tags:
+                continue
+
+            term = row['term'].strip()
+            desc_type_id = row['typeId']
+
+            # Skip empty terms
+            if not term:
+                continue
+
+            # Skip metadata concepts
+            if concept_id.startswith("900000000000"):
+                continue
+
+            # Skip bracketed terms
+            if term.startswith("["):
+                continue
+
+            # Clean FSN terms (strip semantic tag)
+            if desc_type_id == FSN_TYPE_ID:
+                term = strip_semantic_tag(term)
+
+            # Skip synonyms with parentheses (noisy qualifiers)
+            if desc_type_id == SYNONYM_TYPE_ID and has_parentheses(term):
+                continue
+
+            # Skip empty after cleaning
+            if not term:
+                continue
+
+            # Deduplicate
+            key = (concept_id, term)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            terms.append({
+                "concept_id": concept_id,
+                "term": term,
+                "desc_type_id": desc_type_id,
+                "semantic_tag": semantic_tag,
+            })
+
+    return terms
+
+
+def save_to_parquet(data: list[dict], output_path: str | Path) -> None:
+    """
+    Save list of dicts to parquet file.
+
+    Args:
+        data: List of dicts with consistent keys
+        output_path: Path to output parquet file
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    table = pa.Table.from_pylist(data)
+    pq.write_table(table, output_path)
 
