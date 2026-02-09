@@ -79,11 +79,10 @@ EXTRACT_TERMS_SCRIPT = STAGE2_DIR / "extract_snomed_terms.py"
 # Output paths
 STAGE1_OUTPUT = PROJECT_ROOT / "research" / "results" / "stage1_output" / "stage1_predictions.csv"
 STAGE2_OUTPUT = PROJECT_ROOT / "research" / "results" / "stage2_output" / "linked_predictions.csv"
-<<<<<<< HEAD
 TERMS_PARQUET = PROJECT_ROOT / "research" / "data" / "snomedgraph" / "terms.parquet"
 MODELS_DIR = PROJECT_ROOT / "research" / "models"
 
-# Stage 1 NER model configurations (same as Stage 1)
+# Stage 1 NER model configurations
 NER_MODEL_CONFIG = {
     "gliner": {
         "local_path": MODELS_DIR / "gliner" / "final_model",
@@ -99,17 +98,6 @@ NER_MODEL_CONFIG = {
     },
 }
 DEFAULT_NER_MODEL = "gatortron"
-=======
-
-# From config
-TERMS_PARQUET = get_terms_parquet_path(config)
-models = get_model_config(config)
-infra = get_infrastructure_config(config)
-
-# Model config
-GLINER_MODEL_DIR = Path(models["gliner_local"]) if models["gliner_local"] else None
-GLINER_HF_MODEL = models["gliner"]
->>>>>>> origin/concept-id-mapping
 DEFAULT_ENTITY_TYPES = ["Body structure", "Clinical finding", "Procedure"]
 
 # GLiNER specific (for text mode which uses GLiNER)
@@ -117,10 +105,9 @@ GLINER_MODEL_DIR = NER_MODEL_CONFIG["gliner"]["local_path"]
 GLINER_HF_MODEL = NER_MODEL_CONFIG["gliner"]["hf_model"]
 
 # Qdrant config
-<<<<<<< HEAD
 QDRANT_URL = "http://localhost:6333"
 
-# Linker model configurations (same as Stage 2)
+# Linker model configurations
 LINKER_CONFIG = {
     "krissbert": {
         "collection": "snomed_krissbert",
@@ -136,10 +123,6 @@ LINKER_CONFIG = {
     },
 }
 DEFAULT_LINKER_MODEL = "krissbert"
-=======
-QDRANT_URL = infra["qdrant_url"]
-QDRANT_COLLECTION = infra["qdrant_collection"]
->>>>>>> origin/concept-id-mapping
 
 
 def resolve_gliner_model(model_arg: str = None) -> str:

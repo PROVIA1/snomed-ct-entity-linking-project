@@ -5,7 +5,7 @@ data:
   # SNOMED CT RF2 Release (directory containing Snapshot/Terminology/)
   snomed_rf2_dir: "research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z"
 
-  # PhysioNet Challenge Dataset (REQUIRED)
+  # PhysioNet Challenge Dataset (REQUIRED) - raw source files
   physionet:
     train_notes: "research/data/mimic-iv_notes_training_set.csv"
     train_annotations: "research/data/train_annotations.csv"
