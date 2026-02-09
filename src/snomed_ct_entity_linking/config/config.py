@@ -24,8 +24,14 @@ class AthenaConfig:
 
 
 @dataclass
+class SnomedConfig:
+    concept_file: str
+    description_file: str
+
+
+@dataclass
 class DataConfig:
-    snomed_rf2_dir: str
+    snomed: SnomedConfig
     physionet: PhysionetConfig
     athena: AthenaConfig
     terms_parquet: str
@@ -60,7 +66,7 @@ class Config:
 
         return cls(
             data=DataConfig(
-                snomed_rf2_dir=raw["data"]["snomed_rf2_dir"],
+                snomed=SnomedConfig(**raw["data"]["snomed"]),
                 physionet=PhysionetConfig(**raw["data"]["physionet"]),
                 athena=AthenaConfig(**raw["data"]["athena"]),
                 terms_parquet=raw["data"]["terms_parquet"],
