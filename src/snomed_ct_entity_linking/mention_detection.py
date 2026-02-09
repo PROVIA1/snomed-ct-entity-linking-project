@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import ahocorasick
 import torch
-from gliner import GliNer
+from gliner import GLiNER
 
 from .config import Config, load_config
 from .utils import get_device
@@ -36,8 +36,9 @@ class Gliner:
         self.model = self._load_model(model_path)
         self.threshold = threshold
    
-    def _load_model(self, model_path: str) -> GliNer:
-        gliner = GliNer.from_pretrained(model_path)
+    def _load_model(self, model_path: str) -> GLiNER:
+        gliner = GLiNER.from_pretrained(model_path)
+        gliner.eval()
         gliner.to(self.device)
         return gliner
     
@@ -76,7 +77,7 @@ class Gliner:
         return mention
     
     @staticmethod
-    def align_offset_with_surface_form(text: str, start: int, end: int, trimp_punctuation: bool = True) -> tuple:
+    def align_offset_with_surface_form(text: str, start: int, end: int, trim_punctuation: bool = True) -> tuple:
         """
         - trims leading/trailing whitespace
         - (optionally) trims leading/trailing punctuation
@@ -84,29 +85,29 @@ class Gliner:
         """
         TRAIL_PUNCT = set(".,;:!?)]}>\"'")
         LEAD_PUNCT = set("([<{\"'")
-        if start > end:
+        if start >= end:
             return start, end, ""
-        
+
         # trim leading whitespace
-        while start < end and text[start] and text[end - 1].isspace():
+        while start < end and text[start].isspace():
             start += 1
 
         # trim trailing whitespace
         while end > start and text[end - 1].isspace():
             end -= 1
-        
-        if trimp_punctuation:
+
+        if trim_punctuation:
             while start < end and text[start] in LEAD_PUNCT:
                 start += 1
                 while start < end and text[start].isspace():
                     start += 1
-        
-        # trim trailing punct (common source of +2/+3 end drift)
+
+            # trim trailing punct
             while end > start and text[end - 1] in TRAIL_PUNCT:
                 end -= 1
                 while end > start and text[end - 1].isspace():
                     end -= 1
-        
+
         return start, end, text[start:end]
 
     @staticmethod
@@ -151,28 +152,3 @@ class Gliner:
             start += step
         return chunks
 
-    def predict(self, text: str, labels: List[str]) -> List[GlinerPrediction]:
-        """Extract mentions from text."""
-        if not isinstance(text, str) or not text.strip():
-            return []
-
-        all_predictions = []
-
-        for chunk_start, _, chunk_text in self.chunk_text(text):
-            raw_predictions = self.model.predict_entities(
-                chunk_text, labels=labels, threshold=self.threshold
-            )
-            for raw in raw_predictions:
-                start = int(raw["start"]) + chunk_start
-                end = int(raw["end"]) + chunk_start
-                start, end, _ = self.align_offset_with_surface_form(text, start, end)
-                if start < end:
-                    all_predictions.append(GlinerPrediction(
-                        start=start,
-                        end=end,
-                        text=self.clean_mention_whitespace(text[start:end]),
-                        label=raw["label"],
-                        score=raw.get("score", 0.0),
-                    ))
-
-        return self.prune_overlapping_spans(all_predictions)
