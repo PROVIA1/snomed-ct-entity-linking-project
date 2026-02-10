@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
-import { LinkedEntity, EntityLinkingResponse } from './types';
+import { LinkedEntity, EntityLinkingResponse, ColorMode } from './types';
 import { linkEntities, checkApiHealth, SHORT_EXAMPLES, FULL_NOTE_EXAMPLES } from './services/api';
 import { EntityText } from './components/EntityText';
 import { SettingsBar } from './components/SettingsBar';
@@ -10,7 +10,7 @@ import { ChatPanel } from './components/ChatPanel';
 import { AISettingsModal } from './components/AISettingsModal';
 import { AIProvider, useAI } from './contexts/AIContext';
 import { exportAnnotations, downloadJson } from './utils/export';
-import { Loader2, Search, Activity, Download, CheckCheck, AlertCircle, Wifi, WifiOff, Sparkles } from 'lucide-react';
+import { Loader2, Search, Activity, Download, CheckCheck, AlertCircle, Wifi, WifiOff, Sparkles, ToggleLeft, ToggleRight } from 'lucide-react';
 
 type ApiStatus = 'checking' | 'ready' | 'starting' | 'offline';
 
@@ -45,6 +45,7 @@ function AppContent() {
   const [showInput, setShowInput] = useState(true);
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking');
   const [mentionPanelWidth, setMentionPanelWidth] = useState(0);
+  const [colorMode, setColorMode] = useState<ColorMode>('ambiguity');
 
   const getEntityKey = (entity: LinkedEntity) =>
     `${entity.start}_${entity.end}_${entity.mention}`;
@@ -229,6 +230,26 @@ function AppContent() {
               </div>
             </div>
 
+            <div className="flex items-center gap-3">
+              {/* Color Mode Toggle */}
+              <button
+                onClick={() => setColorMode(colorMode === 'ambiguity' ? 'confidence' : 'ambiguity')}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors bg-slate-100 hover:bg-slate-200 text-slate-600"
+                title={colorMode === 'ambiguity'
+                  ? 'Currently showing: Ambiguity (closeness of alternatives). Click to show Confidence (raw score).'
+                  : 'Currently showing: Confidence (raw score). Click to show Ambiguity (closeness of alternatives).'}
+              >
+                {colorMode === 'ambiguity' ? (
+                  <ToggleLeft className="w-4 h-4" />
+                ) : (
+                  <ToggleRight className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">
+                  {colorMode === 'ambiguity' ? 'Ambiguity' : 'Confidence'}
+                </span>
+              </button>
+            </div>
+
             {result && (
               <div className="flex items-center gap-3">
                 <ProgressBar reviewed={reviewedCount} total={totalCount} />
@@ -387,6 +408,7 @@ function AppContent() {
               annotations={annotations}
               activeEntityKey={activeEntityKey}
               onEntityClick={setActiveEntityKey}
+              colorMode={colorMode}
             />
 
             {/* Stats */}

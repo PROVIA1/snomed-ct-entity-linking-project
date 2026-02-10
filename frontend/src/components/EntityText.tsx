@@ -1,4 +1,4 @@
-import { LinkedEntity, NOT_LINKED, getUrgencyLevel } from '../types';
+import { LinkedEntity, NOT_LINKED, getUrgencyLevel, getConfidenceLevel, ColorMode } from '../types';
 import { Check, Ban } from 'lucide-react';
 
 interface EntityTextProps {
@@ -7,6 +7,7 @@ interface EntityTextProps {
   annotations: Record<string, string>;
   activeEntityKey: string | null;
   onEntityClick: (key: string) => void;
+  colorMode: ColorMode;
 }
 
 function getEntityKey(entity: LinkedEntity) {
@@ -24,16 +25,7 @@ function getEntityKey(entity: LinkedEntity) {
  * - Medium ambiguity (amber): Some competing candidates - worth checking
  * - Low ambiguity (green): Clear winner among candidates - likely correct
  */
-function getUrgencyStyles(entity: LinkedEntity, isReviewed: boolean, isActive: boolean): string {
-  if (isActive) {
-    return 'bg-blue-100 border-blue-500 text-blue-900 ring-2 ring-blue-300';
-  }
-
-  if (isReviewed) {
-    return 'bg-emerald-50 border-emerald-300 text-emerald-800';
-  }
-
-  // Use the combined urgency level for unreviewed entities
+function getAmbiguityStyles(entity: LinkedEntity): string {
   const urgency = getUrgencyLevel(entity.candidates);
 
   switch (urgency) {
@@ -47,19 +39,69 @@ function getUrgencyStyles(entity: LinkedEntity, isReviewed: boolean, isActive: b
 }
 
 /**
- * Get text color for the confidence % badge based on ambiguity.
- * Matches the highlight color to indicate uncertainty from competing candidates.
+ * Get highlight styles based on confidence (raw score) level.
+ *
+ * The color indicates how confident the model is in the top prediction,
+ * regardless of how close other candidates are.
+ *
+ * - Low confidence (red): Score < 88% - needs review
+ * - Medium confidence (amber): Score 88-95% - worth checking
+ * - High confidence (green): Score >= 95% - likely correct
  */
-function getScoreBadgeColor(entity: LinkedEntity): string {
-  const urgency = getUrgencyLevel(entity.candidates);
+function getConfidenceStyles(entity: LinkedEntity): string {
+  const topScore = entity.candidates[0]?.score ?? 0;
+  const level = getConfidenceLevel(topScore);
 
-  switch (urgency) {
-    case 'high':
-      return 'text-rose-600';
-    case 'medium':
-      return 'text-amber-600';
+  switch (level) {
     case 'low':
-      return 'text-emerald-600';
+      return 'bg-rose-100 border-rose-400 text-rose-800 hover:bg-rose-200';
+    case 'medium':
+      return 'bg-amber-100 border-amber-400 text-amber-800 hover:bg-amber-200';
+    case 'high':
+      return 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100';
+  }
+}
+
+/**
+ * Get styles based on color mode, review status, and active state.
+ */
+function getEntityStyles(entity: LinkedEntity, isReviewed: boolean, isActive: boolean, colorMode: ColorMode): string {
+  if (isActive) {
+    return 'bg-blue-100 border-blue-500 text-blue-900 ring-2 ring-blue-300';
+  }
+
+  if (isReviewed) {
+    return 'bg-emerald-50 border-emerald-300 text-emerald-800';
+  }
+
+  return colorMode === 'ambiguity' ? getAmbiguityStyles(entity) : getConfidenceStyles(entity);
+}
+
+/**
+ * Get text color for the confidence % badge based on the current color mode.
+ */
+function getScoreBadgeColor(entity: LinkedEntity, colorMode: ColorMode): string {
+  if (colorMode === 'ambiguity') {
+    const urgency = getUrgencyLevel(entity.candidates);
+    switch (urgency) {
+      case 'high':
+        return 'text-rose-600';
+      case 'medium':
+        return 'text-amber-600';
+      case 'low':
+        return 'text-emerald-600';
+    }
+  } else {
+    const topScore = entity.candidates[0]?.score ?? 0;
+    const level = getConfidenceLevel(topScore);
+    switch (level) {
+      case 'low':
+        return 'text-rose-600';
+      case 'medium':
+        return 'text-amber-600';
+      case 'high':
+        return 'text-emerald-600';
+    }
   }
 }
 
@@ -69,6 +111,7 @@ export function EntityText({
   annotations,
   activeEntityKey,
   onEntityClick,
+  colorMode,
 }: EntityTextProps) {
   // Build segments
   const segments: Array<{ type: 'text' | 'entity'; content: string; entity?: LinkedEntity }> = [];
@@ -114,26 +157,31 @@ export function EntityText({
           );
         }
 
-        const styles = getUrgencyStyles(entity, isReviewed, isActive);
+        const styles = getEntityStyles(entity, isReviewed, isActive, colorMode);
         const topScore = entity.candidates[0]?.score ?? 0;
         const urgency = getUrgencyLevel(entity.candidates);
 
-        // Build tooltip explaining the highlight color
-        const getUrgencyTooltip = () => {
-          const gapToNext = entity.candidates.length > 1
-            ? ((entity.candidates[0].score - entity.candidates[1].score) * 100).toFixed(1)
-            : 'N/A';
-          switch (urgency) {
-            case 'high':
-              return `Score: ${(topScore * 100).toFixed(1)}% (gap to next: ${gapToNext}%) — Close alternatives, review needed`;
-            case 'medium':
-              return `Score: ${(topScore * 100).toFixed(1)}% (gap to next: ${gapToNext}%) — Some competition`;
-            case 'low':
-              return `Score: ${(topScore * 100).toFixed(1)}% (gap to next: ${gapToNext}%) — Clear winner`;
+        // Build tooltip explaining the highlight color based on current mode
+        const getTooltip = () => {
+          if (colorMode === 'ambiguity') {
+            const gapToNext = entity.candidates.length > 1
+              ? ((entity.candidates[0].score - entity.candidates[1].score) * 100).toFixed(1)
+              : 'N/A';
+            switch (urgency) {
+              case 'high':
+                return `Ambiguity: High — Score ${(topScore * 100).toFixed(1)}%, gap to next: ${gapToNext}%`;
+              case 'medium':
+                return `Ambiguity: Medium — Score ${(topScore * 100).toFixed(1)}%, gap to next: ${gapToNext}%`;
+              case 'low':
+                return `Ambiguity: Low — Score ${(topScore * 100).toFixed(1)}%, gap to next: ${gapToNext}%`;
+            }
+          } else {
+            const level = topScore >= 0.95 ? 'High' : topScore >= 0.88 ? 'Medium' : 'Low';
+            return `Confidence: ${level} — Score ${(topScore * 100).toFixed(1)}%`;
           }
         };
 
-        const tooltipText = isReviewed ? 'Reviewed' : getUrgencyTooltip();
+        const tooltipText = isReviewed ? 'Reviewed' : getTooltip();
 
         return (
           <span key={i} className="relative inline-block group">
@@ -144,7 +192,7 @@ export function EntityText({
               {segment.content}
               {isReviewed && <Check className="w-3.5 h-3.5 text-emerald-600" />}
               {!isReviewed && (
-                <span className={`text-xs font-normal ${getScoreBadgeColor(entity)}`}>
+                <span className={`text-xs font-normal ${getScoreBadgeColor(entity, colorMode)}`}>
                   {(topScore * 100).toFixed(1)}%
                 </span>
               )}

@@ -238,6 +238,9 @@ export function getSuggestions(entity: LinkedEntity): Suggestion[] {
   return suggestions;
 }
 
+// Color mode for entity highlighting
+export type ColorMode = 'ambiguity' | 'confidence';
+
 // Chat message for AI assistant
 export interface ChatMessage {
   id: string;
