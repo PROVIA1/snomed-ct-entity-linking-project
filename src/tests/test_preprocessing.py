@@ -1,7 +1,5 @@
 """Tests for the preprocessing module."""
 
-import pytest
-
 from snomed_ct_entity_linking.preprocessing import (
     SpanFilter,
     SpanFilterConfig,
@@ -309,7 +307,12 @@ class TestSpanFilter:
         note_text = "medications on admission: aspirin 81mg\ndischarge: healthy"
         spans = [
             {"note_id": "1", "start": 26, "end": 33, "text": "aspirin"},  # In excluded section
-            {"note_id": "1", "start": 49, "end": 56, "text": "healthy"},  # In "discharge:" section (not excluded)
+            {
+                "note_id": "1",
+                "start": 49,
+                "end": 56,
+                "text": "healthy",
+            },  # In "discharge:" section (not excluded)
         ]
         notes = {"1": note_text}
 
@@ -345,11 +348,13 @@ class TestSpanFilter:
 
     def test_filter_single_method(self):
         """filter_single returns correct keep/reason tuple."""
-        f = SpanFilter(SpanFilterConfig(
-            filter_stopwords=True,
-            filter_headers=False,
-            filter_excluded_sections=False,
-        ))
+        f = SpanFilter(
+            SpanFilterConfig(
+                filter_stopwords=True,
+                filter_headers=False,
+                filter_excluded_sections=False,
+            )
+        )
 
         # Should be kept
         span = {"text": "diabetes", "start": 0, "end": 8}
@@ -393,11 +398,13 @@ class TestSpanFilter:
 
     def test_filter_missing_note(self):
         """Spans with missing notes are still processed."""
-        f = SpanFilter(SpanFilterConfig(
-            filter_stopwords=True,
-            filter_headers=False,
-            filter_excluded_sections=False,
-        ))
+        f = SpanFilter(
+            SpanFilterConfig(
+                filter_stopwords=True,
+                filter_headers=False,
+                filter_excluded_sections=False,
+            )
+        )
 
         spans = [{"note_id": "missing", "start": 0, "end": 8, "text": "diabetes"}]
         notes = {}  # No notes
@@ -407,11 +414,13 @@ class TestSpanFilter:
 
     def test_filter_preserves_original_span_keys(self):
         """Original span keys are preserved in output."""
-        f = SpanFilter(SpanFilterConfig(
-            filter_stopwords=False,
-            filter_headers=False,
-            filter_excluded_sections=False,
-        ))
+        f = SpanFilter(
+            SpanFilterConfig(
+                filter_stopwords=False,
+                filter_headers=False,
+                filter_excluded_sections=False,
+            )
+        )
 
         spans = [
             {

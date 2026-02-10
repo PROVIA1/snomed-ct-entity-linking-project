@@ -146,8 +146,7 @@ class TestGenerateBlacklist:
         """Terms with precision below threshold are blacklisted."""
         # 5 predictions, none matching gold
         predictions = [
-            {"note_id": "1", "start": i * 10, "end": i * 10 + 5, "text": "noise"}
-            for i in range(5)
+            {"note_id": "1", "start": i * 10, "end": i * 10 + 5, "text": "noise"} for i in range(5)
         ]
         gold = []  # No gold = 0% precision
 
@@ -160,8 +159,7 @@ class TestGenerateBlacklist:
         """Terms below min_occurrences are not blacklisted."""
         # Only 3 predictions (below min_occurrences=5)
         predictions = [
-            {"note_id": "1", "start": i * 10, "end": i * 10 + 5, "text": "rare"}
-            for i in range(3)
+            {"note_id": "1", "start": i * 10, "end": i * 10 + 5, "text": "rare"} for i in range(3)
         ]
         gold = []
 

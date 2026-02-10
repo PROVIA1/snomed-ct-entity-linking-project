@@ -17,9 +17,9 @@ Usage:
     >>> kept, dropped = filter.filter(spans, notes)
 """
 
-from dataclasses import dataclass, field
 import re
-from typing import Callable
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 try:
     from nltk.corpus import stopwords
@@ -28,21 +28,131 @@ try:
 except (ImportError, LookupError):
     # Fallback if NLTK not available or data not downloaded
     NLTK_STOPWORDS: set[str] = {
-        "i", "me", "my", "myself", "we", "our", "ours", "ourselves", "you",
-        "your", "yours", "yourself", "yourselves", "he", "him", "his",
-        "himself", "she", "her", "hers", "herself", "it", "its", "itself",
-        "they", "them", "their", "theirs", "themselves", "what", "which",
-        "who", "whom", "this", "that", "these", "those", "am", "is", "are",
-        "was", "were", "be", "been", "being", "have", "has", "had", "having",
-        "do", "does", "did", "doing", "a", "an", "the", "and", "but", "if",
-        "or", "because", "as", "until", "while", "of", "at", "by", "for",
-        "with", "about", "against", "between", "into", "through", "during",
-        "before", "after", "above", "below", "to", "from", "up", "down",
-        "in", "out", "on", "off", "over", "under", "again", "further",
-        "then", "once", "here", "there", "when", "where", "why", "how",
-        "all", "each", "few", "more", "most", "other", "some", "such",
-        "no", "nor", "not", "only", "own", "same", "so", "than", "too",
-        "very", "s", "t", "can", "will", "just", "don", "should", "now",
+        "i",
+        "me",
+        "my",
+        "myself",
+        "we",
+        "our",
+        "ours",
+        "ourselves",
+        "you",
+        "your",
+        "yours",
+        "yourself",
+        "yourselves",
+        "he",
+        "him",
+        "his",
+        "himself",
+        "she",
+        "her",
+        "hers",
+        "herself",
+        "it",
+        "its",
+        "itself",
+        "they",
+        "them",
+        "their",
+        "theirs",
+        "themselves",
+        "what",
+        "which",
+        "who",
+        "whom",
+        "this",
+        "that",
+        "these",
+        "those",
+        "am",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "having",
+        "do",
+        "does",
+        "did",
+        "doing",
+        "a",
+        "an",
+        "the",
+        "and",
+        "but",
+        "if",
+        "or",
+        "because",
+        "as",
+        "until",
+        "while",
+        "of",
+        "at",
+        "by",
+        "for",
+        "with",
+        "about",
+        "against",
+        "between",
+        "into",
+        "through",
+        "during",
+        "before",
+        "after",
+        "above",
+        "below",
+        "to",
+        "from",
+        "up",
+        "down",
+        "in",
+        "out",
+        "on",
+        "off",
+        "over",
+        "under",
+        "again",
+        "further",
+        "then",
+        "once",
+        "here",
+        "there",
+        "when",
+        "where",
+        "why",
+        "how",
+        "all",
+        "each",
+        "few",
+        "more",
+        "most",
+        "other",
+        "some",
+        "such",
+        "no",
+        "nor",
+        "not",
+        "only",
+        "own",
+        "same",
+        "so",
+        "than",
+        "too",
+        "very",
+        "s",
+        "t",
+        "can",
+        "will",
+        "just",
+        "don",
+        "should",
+        "now",
     }
 
 
@@ -128,12 +238,8 @@ class SpanFilterConfig:
     filter_lab_values: bool = True
     filter_excluded_sections: bool = True
     header_overlap_threshold: float = 0.80
-    section_headers: list[str] = field(
-        default_factory=lambda: DEFAULT_SECTION_HEADERS.copy()
-    )
-    excluded_sections: set[str] = field(
-        default_factory=lambda: DEFAULT_EXCLUDED_SECTIONS.copy()
-    )
+    section_headers: list[str] = field(default_factory=lambda: DEFAULT_SECTION_HEADERS.copy())
+    excluded_sections: set[str] = field(default_factory=lambda: DEFAULT_EXCLUDED_SECTIONS.copy())
     blacklist: set[str] = field(default_factory=set)
 
 
@@ -176,11 +282,9 @@ def _is_digits_only(text: str) -> bool:
 def _is_lab_value_pattern(text: str) -> bool:
     """Check if text matches lab value patterns like 'Na-139' or 'wbc-rbc-12.5'."""
     normalized = text.strip()
-    if LAB_VALUE_PATTERN_1.fullmatch(normalized):
-        return True
-    if LAB_VALUE_PATTERN_2.fullmatch(normalized):
-        return True
-    return False
+    return bool(
+        LAB_VALUE_PATTERN_1.fullmatch(normalized) or LAB_VALUE_PATTERN_2.fullmatch(normalized)
+    )
 
 
 def _is_blacklisted(text: str, blacklist: set[str]) -> bool:
@@ -269,10 +373,7 @@ def _build_section_spans(
 
     sections = []
     for i, (start, _, name) in enumerate(sorted_hits):
-        if i + 1 < len(sorted_hits):
-            end = sorted_hits[i + 1][0]
-        else:
-            end = text_length
+        end = sorted_hits[i + 1][0] if i + 1 < len(sorted_hits) else text_length
         sections.append((start, end, name))
 
     return sections
@@ -365,9 +466,7 @@ class SpanFilter:
 
         # Anonymous check comes before punctuation since "___" is both
         if cfg.filter_anonymous:
-            self._filters.append(
-                ("anonymous_pattern", lambda s, _: _is_anon(s.get("text", "")))
-            )
+            self._filters.append(("anonymous_pattern", lambda s, _: _is_anon(s.get("text", ""))))
 
         if cfg.filter_punctuation:
             self._filters.append(
@@ -375,14 +474,10 @@ class SpanFilter:
             )
 
         if cfg.filter_stopwords:
-            self._filters.append(
-                ("stopword", lambda s, _: _is_stopword(s.get("text", "")))
-            )
+            self._filters.append(("stopword", lambda s, _: _is_stopword(s.get("text", ""))))
 
         if cfg.filter_digits_only:
-            self._filters.append(
-                ("digits_only", lambda s, _: _is_digits_only(s.get("text", "")))
-            )
+            self._filters.append(("digits_only", lambda s, _: _is_digits_only(s.get("text", ""))))
 
         if cfg.filter_lab_values:
             self._filters.append(
@@ -486,9 +581,7 @@ class SpanFilter:
             header_hits = note_header_hits.get(note_id, [])
             section_spans = note_section_spans.get(note_id, [])
 
-            keep, reason = self.filter_single(
-                span, note_text, header_hits, section_spans
-            )
+            keep, reason = self.filter_single(span, note_text, header_hits, section_spans)
 
             if keep:
                 kept.append(span)

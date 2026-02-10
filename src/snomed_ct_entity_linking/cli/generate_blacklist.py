@@ -26,15 +26,17 @@ def load_predictions(path: str | Path) -> list[dict]:
         raise FileNotFoundError(f"Predictions file not found: {path}")
 
     predictions = []
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            predictions.append({
-                "note_id": str(row["note_id"]),
-                "start": int(row["start"]),
-                "end": int(row["end"]),
-                "text": row.get("text") or row.get("mention", ""),
-            })
+            predictions.append(
+                {
+                    "note_id": str(row["note_id"]),
+                    "start": int(row["start"]),
+                    "end": int(row["end"]),
+                    "text": row.get("text") or row.get("mention", ""),
+                }
+            )
 
     return predictions
 

@@ -6,12 +6,11 @@ from pydantic import ValidationError
 from snomed_ct_entity_linking.api.models import (
     CandidateResponse,
     HealthResponse,
+    LinkBatchRequest,
     LinkedSpan,
     LinkRequest,
     LinkResponse,
     LinkTextRequest,
-    LinkTextResponse,
-    LinkBatchRequest,
 )
 
 

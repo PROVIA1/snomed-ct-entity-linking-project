@@ -1,8 +1,8 @@
-from pathlib import Path
 import csv
 import json
 import re
 import sys
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -31,7 +31,7 @@ PREFERRED_TERM_TYPE_ID = "900000000000003001"
 FSN_TYPE_ID = "900000000000003001"  # Fully Specified Name
 SYNONYM_TYPE_ID = "900000000000013009"  # Synonym
 
-HIERARCHY_PATTERN = re.compile(r'\(([^()]+)\)$')
+HIERARCHY_PATTERN = re.compile(r"\(([^()]+)\)$")
 
 # Semantic tags to include for term extraction (clinical concepts)
 DEFAULT_SEMANTIC_TAGS = {
@@ -90,24 +90,24 @@ def create_concept_type_mappings(
 
     # Load active concept IDs
     active_concept_ids = set()
-    with open(concept_file, 'r', encoding='utf-8') as file:
-        reader = csv.DictReader(file, delimiter='\t')
+    with open(concept_file, encoding="utf-8") as file:
+        reader = csv.DictReader(file, delimiter="\t")
         for row in reader:
-            if row['active'] == '1':
-                active_concept_ids.add(row['id'])
+            if row["active"] == "1":
+                active_concept_ids.add(row["id"])
 
     # Load descriptions and filter to active preferred terms
     concept_id_to_hierarchy = {}
-    with open(description_file, 'r', encoding='utf-8') as file:
-        reader = csv.DictReader(file, delimiter='\t')
+    with open(description_file, encoding="utf-8") as file:
+        reader = csv.DictReader(file, delimiter="\t")
         for row in reader:
-            concept_id = row['conceptId']
-            is_active = row['active'] == '1'
-            is_preferred_term = row['typeId'] == PREFERRED_TERM_TYPE_ID
+            concept_id = row["conceptId"]
+            is_active = row["active"] == "1"
+            is_preferred_term = row["typeId"] == PREFERRED_TERM_TYPE_ID
             is_active_concept = concept_id in active_concept_ids
 
             if is_active and is_preferred_term and is_active_concept:
-                hierarchy = extract_hierarchy(row['term'])
+                hierarchy = extract_hierarchy(row["term"])
                 if hierarchy:
                     concept_id_to_hierarchy[concept_id] = hierarchy.lower().strip()
 
@@ -128,15 +128,12 @@ def create_concept_type_mappings(
 
 def load_sctid_syn(sctid_syn_path: str | Path) -> set[int]:
     """Load SNOMED CT concept IDs from JSON mapping file (e.g., proc_sctid_syn.json)."""
-    with open(sctid_syn_path, 'r', encoding='utf-8') as file:
+    with open(sctid_syn_path, encoding="utf-8") as file:
         concept_id_mapping = json.load(file)
-        return set(int(concept_id) for concept_id in concept_id_mapping.keys())
+        return {int(concept_id) for concept_id in concept_id_mapping}
 
 
-def add_concept_class(
-    annotations: list[dict],
-    sctid_syn_directory: str | Path
-) -> list[dict]:
+def add_concept_class(annotations: list[dict], sctid_syn_directory: str | Path) -> list[dict]:
     """
     Add concept class (proc/find/body) to annotations based on SNOMED CT hierarchy.
 
@@ -158,7 +155,7 @@ def add_concept_class(
 
     classified_annotations = []
     for annotation in annotations:
-        concept_id = int(annotation['concept_id'])
+        concept_id = int(annotation["concept_id"])
 
         if concept_id in procedure_ids:
             concept_class = "proc"
@@ -170,7 +167,7 @@ def add_concept_class(
             continue  # Skip unknown concept types
 
         classified_annotation = annotation.copy()
-        classified_annotation['cls'] = concept_class
+        classified_annotation["cls"] = concept_class
         classified_annotations.append(classified_annotation)
 
     return classified_annotations
@@ -203,39 +200,39 @@ def extract_snomed_terms(
 
     # Load active concept IDs
     active_concept_ids = set()
-    with open(concept_file, 'r', encoding='utf-8') as file:
-        reader = csv.DictReader(file, delimiter='\t')
+    with open(concept_file, encoding="utf-8") as file:
+        reader = csv.DictReader(file, delimiter="\t")
         for row in reader:
-            if row['active'] == '1':
-                active_concept_ids.add(row['id'])
+            if row["active"] == "1":
+                active_concept_ids.add(row["id"])
 
     # First pass: build concept_id -> semantic_tag lookup from FSN terms
     concept_to_semantic_tag: dict[str, str] = {}
-    with open(description_file, 'r', encoding='utf-8') as file:
-        reader = csv.DictReader(file, delimiter='\t')
+    with open(description_file, encoding="utf-8") as file:
+        reader = csv.DictReader(file, delimiter="\t")
         for row in reader:
-            if row['active'] != '1':
+            if row["active"] != "1":
                 continue
-            if row['typeId'] != FSN_TYPE_ID:
+            if row["typeId"] != FSN_TYPE_ID:
                 continue
-            if row['conceptId'] not in active_concept_ids:
+            if row["conceptId"] not in active_concept_ids:
                 continue
 
-            semantic_tag = extract_hierarchy(row['term'])
+            semantic_tag = extract_hierarchy(row["term"])
             if semantic_tag:
-                concept_to_semantic_tag[row['conceptId']] = semantic_tag.lower().strip()
+                concept_to_semantic_tag[row["conceptId"]] = semantic_tag.lower().strip()
 
     # Second pass: collect all terms with their semantic tags
     terms: list[dict] = []
     seen = set()  # (concept_id, term) for deduplication
 
-    with open(description_file, 'r', encoding='utf-8') as file:
-        reader = csv.DictReader(file, delimiter='\t')
+    with open(description_file, encoding="utf-8") as file:
+        reader = csv.DictReader(file, delimiter="\t")
         for row in reader:
-            concept_id = row['conceptId']
-            is_active = row['active'] == '1'
+            concept_id = row["conceptId"]
+            is_active = row["active"] == "1"
             is_active_concept = concept_id in active_concept_ids
-            matches_language = row.get('languageCode', 'en') == language
+            matches_language = row.get("languageCode", "en") == language
 
             if not (is_active and is_active_concept and matches_language):
                 continue
@@ -245,8 +242,8 @@ def extract_snomed_terms(
             if not semantic_tag or semantic_tag not in semantic_tags:
                 continue
 
-            term = row['term'].strip()
-            desc_type_id = row['typeId']
+            term = row["term"].strip()
+            desc_type_id = row["typeId"]
 
             # Skip empty terms
             if not term:
@@ -278,12 +275,14 @@ def extract_snomed_terms(
                 continue
             seen.add(key)
 
-            terms.append({
-                "concept_id": concept_id,
-                "term": term,
-                "desc_type_id": desc_type_id,
-                "semantic_tag": semantic_tag,
-            })
+            terms.append(
+                {
+                    "concept_id": concept_id,
+                    "term": term,
+                    "desc_type_id": desc_type_id,
+                    "semantic_tag": semantic_tag,
+                }
+            )
 
     return terms
 
@@ -349,11 +348,11 @@ def load_snomed_concepts(path: str | Path) -> set[int]:
         raise FileNotFoundError(f"SNOMED concepts file not found: {path}")
 
     active_concepts = set()
-    with open(path, 'r', encoding='utf-8') as file:
-        reader = csv.DictReader(file, delimiter='\t')
+    with open(path, encoding="utf-8") as file:
+        reader = csv.DictReader(file, delimiter="\t")
         for row in reader:
-            if row['active'] == '1':
-                active_concepts.add(int(row['id']))
+            if row["active"] == "1":
+                active_concepts.add(int(row["id"]))
 
     return active_concepts
 
@@ -382,30 +381,33 @@ def load_snomed_relationships(
         raise FileNotFoundError(f"SNOMED relationships file not found: {path}")
 
     relationships = []
-    with open(path, 'r', encoding='utf-8') as file:
-        reader = csv.DictReader(file, delimiter='\t')
+    with open(path, encoding="utf-8") as file:
+        reader = csv.DictReader(file, delimiter="\t")
         for row in reader:
-            if row['active'] != '1':
+            if row["active"] != "1":
                 continue
 
-            source_id = int(row['sourceId'])
-            destination_id = int(row['destinationId'])
-            rel_type_id = int(row['typeId'])
+            source_id = int(row["sourceId"])
+            destination_id = int(row["destinationId"])
+            rel_type_id = int(row["typeId"])
 
             # Filter by type if specified
             if type_id is not None and rel_type_id != type_id:
                 continue
 
             # Filter by active concepts if specified
-            if active_concepts is not None:
-                if source_id not in active_concepts or destination_id not in active_concepts:
-                    continue
+            if active_concepts is not None and (
+                source_id not in active_concepts or destination_id not in active_concepts
+            ):
+                continue
 
-            relationships.append({
-                'source_id': source_id,
-                'destination_id': destination_id,
-                'type_id': rel_type_id,
-            })
+            relationships.append(
+                {
+                    "source_id": source_id,
+                    "destination_id": destination_id,
+                    "type_id": rel_type_id,
+                }
+            )
 
     return relationships
 
@@ -422,8 +424,8 @@ def build_parent_map(relationships: list[dict]) -> dict[int, set[int]]:
     """
     parent_map: dict[int, set[int]] = {}
     for rel in relationships:
-        child = rel['source_id']
-        parent = rel['destination_id']
+        child = rel["source_id"]
+        parent = rel["destination_id"]
         if child not in parent_map:
             parent_map[child] = set()
         parent_map[child].add(parent)
@@ -529,7 +531,7 @@ def clean_annotations(
     cleaned = []
     for annotation in annotations:
         try:
-            concept_id = int(annotation['concept_id'])
+            concept_id = int(annotation["concept_id"])
         except (ValueError, TypeError):
             continue
 
@@ -566,7 +568,7 @@ def load_entity_types(path: str | Path) -> list[str]:
     if not path.exists():
         raise FileNotFoundError(f"Entity types file not found: {path}")
 
-    with open(path, 'r', encoding='utf-8') as file:
+    with open(path, encoding="utf-8") as file:
         return json.load(file)
 
 
@@ -581,9 +583,9 @@ def save_annotations(annotations: list[dict], path: str | Path) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    fieldnames = ['note_id', 'start', 'end', 'concept_id']
-    with open(path, 'w', encoding='utf-8', newline='') as file:
-        writer = csv.DictWriter(file, fieldnames=fieldnames, extrasaction='ignore')
+    fieldnames = ["note_id", "start", "end", "concept_id"]
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(annotations)
 
@@ -613,14 +615,14 @@ def extract_surface_forms(
         Set of unique normalized lowercase surface forms
     """
     # Build note lookup
-    note_text = {note['note_id']: note['text'] for note in notes}
+    note_text = {note["note_id"]: note["text"] for note in notes}
 
     surface_forms: set[str] = set()
 
     for annotation in annotations:
-        text = note_text.get(annotation['note_id'], '')
-        start = annotation['start']
-        end = annotation['end']
+        text = note_text.get(annotation["note_id"], "")
+        start = annotation["start"]
+        end = annotation["end"]
 
         # Validate bounds
         if start < 0 or end > len(text) or start >= end:
@@ -629,7 +631,7 @@ def extract_surface_forms(
         # Extract and normalize mention
         mention = text[start:end]
         # Normalize whitespace and lowercase
-        normalized = re.sub(r'\s+', ' ', mention).strip().lower()
+        normalized = re.sub(r"\s+", " ", mention).strip().lower()
 
         if len(normalized) >= min_length and normalized:
             surface_forms.add(normalized)
@@ -662,13 +664,15 @@ def load_notes(path: str | Path) -> list[dict]:
         raise FileNotFoundError(f"Notes file not found: {path}")
 
     notes = []
-    with open(path, 'r', encoding='utf-8') as file:
+    with open(path, encoding="utf-8") as file:
         reader = csv.DictReader(file)
         for row in reader:
-            notes.append({
-                'note_id': str(row['note_id']),
-                'text': row['text'],
-            })
+            notes.append(
+                {
+                    "note_id": str(row["note_id"]),
+                    "text": row["text"],
+                }
+            )
 
     return notes
 
@@ -693,15 +697,17 @@ def load_annotations(path: str | Path) -> list[dict]:
         raise FileNotFoundError(f"Annotations file not found: {path}")
 
     annotations = []
-    with open(path, 'r', encoding='utf-8') as file:
+    with open(path, encoding="utf-8") as file:
         reader = csv.DictReader(file)
         for row in reader:
-            annotations.append({
-                'note_id': str(row['note_id']),
-                'start': int(row['start']),
-                'end': int(row['end']),
-                'concept_id': str(row['concept_id']),
-            })
+            annotations.append(
+                {
+                    "note_id": str(row["note_id"]),
+                    "start": int(row["start"]),
+                    "end": int(row["end"]),
+                    "concept_id": str(row["concept_id"]),
+                }
+            )
 
     return annotations
 
@@ -716,7 +722,7 @@ def create_note_text_lookup(notes: list[dict]) -> dict[str, str]:
     Returns:
         Dict mapping note_id to text content
     """
-    return {note['note_id']: note['text'] for note in notes}
+    return {note["note_id"]: note["text"] for note in notes}
 
 
 def extract_mention_text(text: str, start: int, end: int) -> str | None:
@@ -793,42 +799,44 @@ def load_snomed_rf2_data(
         >>> descs["22298006"]  # Myocardial infarction concept
         'Myocardial infarction'
     """
-    from .constants import RELATIONSHIP_TYPES, INFERRED_RELATIONSHIP_TYPE
+    from .constants import INFERRED_RELATIONSHIP_TYPE, RELATIONSHIP_TYPES
 
     relationship_file = Path(relationship_file)
     description_file = Path(description_file)
 
     # Load relationships filtered by type
     relationships = []
-    with open(relationship_file, 'r', encoding='utf-8') as f:
-        reader = csv.DictReader(f, delimiter='\t')
+    with open(relationship_file, encoding="utf-8") as f:
+        reader = csv.DictReader(f, delimiter="\t")
         for row in reader:
-            if row.get('active') != '1':
+            if row.get("active") != "1":
                 continue
-            if row.get('characteristicTypeId') != INFERRED_RELATIONSHIP_TYPE:
+            if row.get("characteristicTypeId") != INFERRED_RELATIONSHIP_TYPE:
                 continue
-            type_id = row.get('typeId')
+            type_id = row.get("typeId")
             if type_id not in RELATIONSHIP_TYPES:
                 continue
-            relationships.append({
-                'sourceId': row['sourceId'],
-                'destinationId': row['destinationId'],
-                'typeId': type_id,
-            })
+            relationships.append(
+                {
+                    "sourceId": row["sourceId"],
+                    "destinationId": row["destinationId"],
+                    "typeId": type_id,
+                }
+            )
 
     # Load descriptions and build lookup (concept_id -> preferred term)
     desc_lookup: dict[str, str] = {}
 
     # First pass: get FSNs (strip semantic tag)
-    with open(description_file, 'r', encoding='utf-8') as f:
-        reader = csv.DictReader(f, delimiter='\t')
+    with open(description_file, encoding="utf-8") as f:
+        reader = csv.DictReader(f, delimiter="\t")
         for row in reader:
-            if row.get('active') != '1':
+            if row.get("active") != "1":
                 continue
-            if row.get('typeId') != FSN_TYPE_ID:
+            if row.get("typeId") != FSN_TYPE_ID:
                 continue
-            concept_id = row['conceptId']
-            term = row.get('term', '').strip()
+            concept_id = row["conceptId"]
+            term = row.get("term", "").strip()
             if term:
                 # Strip semantic tag from FSN
                 clean_term = strip_semantic_tag(term)
@@ -836,15 +844,15 @@ def load_snomed_rf2_data(
                     desc_lookup[concept_id] = clean_term
 
     # Second pass: prefer shorter synonyms if available
-    with open(description_file, 'r', encoding='utf-8') as f:
-        reader = csv.DictReader(f, delimiter='\t')
+    with open(description_file, encoding="utf-8") as f:
+        reader = csv.DictReader(f, delimiter="\t")
         for row in reader:
-            if row.get('active') != '1':
+            if row.get("active") != "1":
                 continue
-            if row.get('typeId') != SYNONYM_TYPE_ID:
+            if row.get("typeId") != SYNONYM_TYPE_ID:
                 continue
-            concept_id = row['conceptId']
-            term = row.get('term', '').strip()
+            concept_id = row["conceptId"]
+            term = row.get("term", "").strip()
 
             # Skip FSN-like synonyms and very long terms
             if is_fsn_pattern(term):
@@ -859,15 +867,15 @@ def load_snomed_rf2_data(
     if text_definition_file:
         text_definition_file = Path(text_definition_file)
         if text_definition_file.exists():
-            with open(text_definition_file, 'r', encoding='utf-8') as f:
-                reader = csv.DictReader(f, delimiter='\t')
+            with open(text_definition_file, encoding="utf-8") as f:
+                reader = csv.DictReader(f, delimiter="\t")
                 for row in reader:
-                    if row.get('active') != '1':
+                    if row.get("active") != "1":
                         continue
-                    concept_id = row['conceptId']
+                    concept_id = row["conceptId"]
                     if concept_id in text_defs:
                         continue  # Keep first definition
-                    definition = row.get('term', '').strip()
+                    definition = row.get("term", "").strip()
                     # Truncate very long definitions
                     if len(definition) > 300:
                         definition = definition[:297] + "..."
@@ -875,4 +883,3 @@ def load_snomed_rf2_data(
                         text_defs[concept_id] = definition
 
     return relationships, desc_lookup, text_defs
-

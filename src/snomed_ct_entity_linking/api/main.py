@@ -15,7 +15,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from .dependencies import check_pipeline_health, get_pipeline, get_pipeline_status
+from .dependencies import check_pipeline_health, get_pipeline
 from .models import (
     ErrorResponse,
     HealthResponse,
@@ -29,7 +29,7 @@ from .pipeline import EntityLinkingPipeline
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(_app: FastAPI):
     """Startup/shutdown lifecycle handler."""
     # Startup: Force eager loading of pipeline
     print("Starting SNOMED CT Entity Linking API...")
@@ -149,7 +149,7 @@ async def link(
             processing_time_ms=round(processing_time, 2),
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @app.post("/link-batch", response_model=list[LinkResponse], tags=["Entity Linking"])
@@ -175,19 +175,23 @@ async def link_batch(
         try:
             spans = pipeline.link(note.note_id, note.text)
             processing_time = (time.perf_counter() - start_time) * 1000
-            results.append(LinkResponse(
-                note_id=note.note_id,
-                spans=spans,
-                processing_time_ms=round(processing_time, 2),
-            ))
+            results.append(
+                LinkResponse(
+                    note_id=note.note_id,
+                    spans=spans,
+                    processing_time_ms=round(processing_time, 2),
+                )
+            )
         except Exception:
             # Include error in response but continue processing
             processing_time = (time.perf_counter() - start_time) * 1000
-            results.append(LinkResponse(
-                note_id=note.note_id,
-                spans=[],
-                processing_time_ms=round(processing_time, 2),
-            ))
+            results.append(
+                LinkResponse(
+                    note_id=note.note_id,
+                    spans=[],
+                    processing_time_ms=round(processing_time, 2),
+                )
+            )
 
     return results
 
@@ -220,7 +224,7 @@ async def link_text(
             processing_time_ms=round(processing_time, 2),
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================

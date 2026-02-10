@@ -1,9 +1,8 @@
+import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
-import os
-import yaml
 
+import yaml
 
 CONFIG_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "config.yaml"
@@ -27,8 +26,8 @@ class AthenaConfig:
 class SnomedConfig:
     concept_file: str
     description_file: str
-    relationship_file: Optional[str] = None
-    text_definition_file: Optional[str] = None
+    relationship_file: str | None = None
+    text_definition_file: str | None = None
 
 
 @dataclass
@@ -43,7 +42,7 @@ class DataConfig:
 class ModelsConfig:
     gliner: str
     krissbert: str
-    gliner_local: Optional[str] = None
+    gliner_local: str | None = None
 
 
 @dataclass
@@ -57,8 +56,8 @@ class ApiConfig:
     gliner_threshold: float = 0.5
     gliner_labels: list[str] | None = None
     topk: int = 10
-    surface_forms: Optional[str] = None
-    blacklist: Optional[str] = None
+    surface_forms: str | None = None
+    blacklist: str | None = None
 
 
 @dataclass
@@ -66,10 +65,10 @@ class Config:
     data: DataConfig
     models: ModelsConfig
     infrastructure: InfrastructureConfig
-    api: Optional[ApiConfig] = None
+    api: ApiConfig | None = None
 
     @classmethod
-    def from_yaml(cls, path: Optional[Path] = None) -> "Config":
+    def from_yaml(cls, path: Path | None = None) -> "Config":
         """Load configuration from YAML file."""
         config_path = path or Path(os.getenv("CONFIG_PATH", str(DEFAULT_CONFIG_PATH)))
 
@@ -105,6 +104,6 @@ class Config:
         )
 
 
-def load_config(path: Optional[Path] = None) -> Config:
+def load_config(path: Path | None = None) -> Config:
     """Convenience function to load configuration."""
     return Config.from_yaml(path)

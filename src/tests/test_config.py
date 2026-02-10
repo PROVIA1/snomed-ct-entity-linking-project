@@ -1,11 +1,9 @@
 """Tests for config module."""
 
-import pytest
-import yaml
 from pathlib import Path
-from unittest.mock import patch, mock_open
+from unittest.mock import mock_open, patch
 
-from snomed_ct_entity_linking.config import load_config, Config, ApiConfig
+from snomed_ct_entity_linking.config import ApiConfig, Config, load_config
 
 
 class TestApiConfig:
@@ -75,9 +73,11 @@ api:
   surface_forms: "data/sf.json"
   blacklist: "data/bl.json"
 """
-        with patch("builtins.open", mock_open(read_data=yaml_content)):
-            with patch("pathlib.Path.exists", return_value=True):
-                config = Config.from_yaml(Path("/fake/config.yaml"))
+        with (
+            patch("builtins.open", mock_open(read_data=yaml_content)),
+            patch("pathlib.Path.exists", return_value=True),
+        ):
+            config = Config.from_yaml(Path("/fake/config.yaml"))
 
         assert config.api is not None
         assert config.api.gliner_threshold == 0.6
@@ -111,9 +111,11 @@ infrastructure:
   qdrant_url: "http://localhost:6333"
   qdrant_collection: "test"
 """
-        with patch("builtins.open", mock_open(read_data=yaml_content)):
-            with patch("pathlib.Path.exists", return_value=True):
-                config = Config.from_yaml(Path("/fake/config.yaml"))
+        with (
+            patch("builtins.open", mock_open(read_data=yaml_content)),
+            patch("pathlib.Path.exists", return_value=True),
+        ):
+            config = Config.from_yaml(Path("/fake/config.yaml"))
 
         assert config.api is None
 
@@ -149,9 +151,11 @@ api:
   surface_forms: null
   blacklist: null
 """
-        with patch("builtins.open", mock_open(read_data=yaml_content)):
-            with patch("pathlib.Path.exists", return_value=True):
-                config = Config.from_yaml(Path("/fake/config.yaml"))
+        with (
+            patch("builtins.open", mock_open(read_data=yaml_content)),
+            patch("pathlib.Path.exists", return_value=True),
+        ):
+            config = Config.from_yaml(Path("/fake/config.yaml"))
 
         assert config.api is not None
         assert config.api.gliner_labels is None

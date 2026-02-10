@@ -1,19 +1,17 @@
-import pytest
 from snomed_ct_entity_linking.utils import (
-    tokenize_with_offsets,
-    trim_span_whitespace,
     char_span_to_token_span_overlap,
     char_span_to_token_span_strict,
     chunk_tokens_with_overlap,
+    tokenize_with_offsets,
+    trim_span_whitespace,
 )
 
 
 class TestTokenizeWithOffsets:
-
     def test_offsets_match_text_slices(self):
         text = "The patient has  diabetes"
         tokens, offsets = tokenize_with_offsets(text)
-        for token, (start, end) in zip(tokens, offsets):
+        for token, (start, end) in zip(tokens, offsets, strict=True):
             assert text[start:end] == token
 
     def test_handles_mixed_whitespace(self):
@@ -24,7 +22,6 @@ class TestTokenizeWithOffsets:
 
 
 class TestTrimSpanWhitespace:
-
     def test_trims_whitespace(self):
         text = "  hello world  "
         start, end = trim_span_whitespace(text, 0, len(text))
@@ -38,14 +35,13 @@ class TestTrimSpanWhitespace:
 
 
 class TestCharSpanToTokenSpanOverlap:
-
     def test_maps_span_covering_multiple_tokens(self):
         # "heart failure" spans tokens 1 and 2
         text = "The heart failure was severe"
         tokens, offsets = tokenize_with_offsets(text)
         # "heart failure" is chars 4-17
         start_token, end_token = char_span_to_token_span_overlap(4, 17, offsets)
-        assert tokens[start_token:end_token + 1] == ["heart", "failure"]
+        assert tokens[start_token : end_token + 1] == ["heart", "failure"]
 
     def test_returns_none_for_whitespace_only_span(self):
         text = "word1   word2"
@@ -57,7 +53,6 @@ class TestCharSpanToTokenSpanOverlap:
 
 
 class TestCharSpanToTokenSpanStrict:
-
     def test_rejects_partial_interior_overlap(self):
         # Create a span that partially overlaps an interior token
         text = "aa bb cc dd"
@@ -72,7 +67,6 @@ class TestCharSpanToTokenSpanStrict:
 
 
 class TestChunkTokensWithOverlap:
-
     def test_creates_overlapping_windows(self):
         tokens = ["t" + str(i) for i in range(10)]
         ner_spans = [[0, 1, "LABEL"]]  # span in first window

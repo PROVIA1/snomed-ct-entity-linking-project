@@ -11,7 +11,6 @@ Builds the SNOMED entity linking index from:
 """
 
 import argparse
-from pathlib import Path
 
 from ..config import load_config
 from ..data import load_snomed_rf2_data
@@ -54,7 +53,7 @@ def main() -> None:
     print(f"   Loaded {len(terms_df):,} SNOMED terms")
 
     # Build concept_id -> semantic_tag mapping for ontology sentences
-    concept_id_to_tag = dict(zip(terms_df["concept_id"], terms_df["semantic_tag"]))
+    concept_id_to_tag = dict(zip(terms_df["concept_id"], terms_df["semantic_tag"], strict=True))
 
     # Get unique concept IDs for Athena lookup
     snomed_concept_ids = set(terms_df["concept_id"].unique())

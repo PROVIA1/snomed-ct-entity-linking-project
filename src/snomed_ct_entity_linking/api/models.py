@@ -2,7 +2,6 @@
 
 from pydantic import BaseModel, Field
 
-
 # =============================================================================
 # Request Models
 # =============================================================================
@@ -55,7 +54,9 @@ class LinkedSpan(BaseModel):
     start: int = Field(..., description="Start character offset")
     end: int = Field(..., description="End character offset")
     mention: str = Field(..., description="Extracted mention text")
-    entity_type: str | None = Field(None, description="Entity type from NER (e.g., procedure, finding)")
+    entity_type: str | None = Field(
+        None, description="Entity type from NER (e.g., procedure, finding)"
+    )
     candidates: list[CandidateResponse] = Field(
         default_factory=list,
         description="Ranked list of SNOMED concept candidates",

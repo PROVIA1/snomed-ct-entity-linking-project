@@ -1,38 +1,31 @@
-from typing import List, Set, Dict
-
 import ahocorasick
-import torch
 from gliner import GLiNER
 
 from .config import load_config
 from .types import GlinerPrediction
 from .utils import (
-    get_device,
-    clean_mention_whitespace,
     align_offset_with_surface_form,
-    prune_overlapping_spans,
-    chunk_text,
     build_normalization_map,
+    chunk_text,
+    clean_mention_whitespace,
+    get_device,
+    prune_overlapping_spans,
 )
 
-class Gliner:
 
-    def __init__(
-            self,
-            model_path: str | None = None,
-            threshold: float = 0.5
-    ):
+class Gliner:
+    def __init__(self, model_path: str | None = None, threshold: float = 0.5):
         self.model_path = model_path or load_config().models.gliner
         self.device = get_device()
         self.model = self._load_model(self.model_path)
         self.threshold = threshold
-   
+
     def _load_model(self, model_path: str) -> GLiNER:
         gliner = GLiNER.from_pretrained(model_path)
         gliner.to(self.device)
         return gliner
-    
-    def predict(self, text: str, labels: List[str]) -> List[GlinerPrediction]:
+
+    def predict(self, text: str, labels: list[str]) -> list[GlinerPrediction]:
         """Extract mentions from text."""
         self.model.eval()
 
@@ -50,13 +43,15 @@ class Gliner:
                 end = int(raw["end"]) + chunk_start
                 start, end, _ = align_offset_with_surface_form(text, start, end)
                 if start < end:
-                    all_predictions.append(GlinerPrediction(
-                        start=start,
-                        end=end,
-                        text=text[start:end],  # Raw text, normalize after pruning
-                        label=raw["label"],
-                        score=raw.get("score", 0.0),
-                    ))
+                    all_predictions.append(
+                        GlinerPrediction(
+                            start=start,
+                            end=end,
+                            text=text[start:end],  # Raw text, normalize after pruning
+                            label=raw["label"],
+                            score=raw.get("score", 0.0),
+                        )
+                    )
 
         # Prune overlapping spans first, then normalize text
         pruned = prune_overlapping_spans(all_predictions)
@@ -84,12 +79,12 @@ class AhoCorasickSpotter:
     extracted from training annotations.
     """
 
-    DEFAULT_BOUNDARY_CHARS = set(' \t\n\r.,;:!?()[]{}"\'-/\\<>|@#$%^&*+=~`')
+    DEFAULT_BOUNDARY_CHARS = set(" \t\n\r.,;:!?()[]{}\"'-/\\<>|@#$%^&*+=~`")
 
     def __init__(
         self,
         require_boundaries: bool = True,
-        boundary_chars: Set[str] = None,
+        boundary_chars: set[str] = None,
     ):
         """
         Initialize the spotter.
@@ -100,12 +95,12 @@ class AhoCorasickSpotter:
                            (default: punctuation and whitespace)
         """
         self.automaton = ahocorasick.Automaton()
-        self.forms: Set[str] = set()
+        self.forms: set[str] = set()
         self.require_boundaries = require_boundaries
         self.boundary_chars = boundary_chars or self.DEFAULT_BOUNDARY_CHARS
         self._built = False
 
-    def add_forms(self, forms: Set[str]) -> None:
+    def add_forms(self, forms: set[str]) -> None:
         """
         Add normalized surface forms to the automaton.
 
@@ -127,7 +122,7 @@ class AhoCorasickSpotter:
             return pos == 0 or text[pos - 1] in self.boundary_chars
         return pos >= len(text) or text[pos] in self.boundary_chars
 
-    def spot(self, text: str, note_id: str = "") -> List[Dict]:
+    def spot(self, text: str, note_id: str = "") -> list[dict]:
         """
         Find all surface form spans in text.
 
@@ -164,16 +159,16 @@ class AhoCorasickSpotter:
                 fch = form[j]
                 och = text[orig_end]
 
-                if fch == ' ':
+                if fch == " ":
                     # Form has space - consume whitespace in original
-                    if och not in ' \t\n\r':
+                    if och not in " \t\n\r":
                         break
-                    while orig_end < len(text) and text[orig_end] in ' \t\n\r':
+                    while orig_end < len(text) and text[orig_end] in " \t\n\r":
                         orig_end += 1
                     j += 1
                     continue
 
-                if och in ' \t\n\r':
+                if och in " \t\n\r":
                     break
                 if och.lower() != fch:
                     break
@@ -191,22 +186,21 @@ class AhoCorasickSpotter:
                 if not self._is_boundary(text, orig_end, before=False):
                     continue
 
-            matches.append({
-                "note_id": note_id,
-                "start": orig_start,
-                "end": orig_end,
-                "text": text[orig_start:orig_end],
-            })
+            matches.append(
+                {
+                    "note_id": note_id,
+                    "start": orig_start,
+                    "end": orig_end,
+                    "text": text[orig_start:orig_end],
+                }
+            )
 
         # Deduplicate: keep longest spans when overlapping
         if matches:
             matches.sort(key=lambda m: (-(m["end"] - m["start"]), m["start"]))
             kept = []
             for m in matches:
-                overlaps = any(
-                    not (m["end"] <= k["start"] or k["end"] <= m["start"])
-                    for k in kept
-                )
+                overlaps = any(not (m["end"] <= k["start"] or k["end"] <= m["start"]) for k in kept)
                 if not overlaps:
                     kept.append(m)
             matches = sorted(kept, key=lambda m: m["start"])
@@ -216,8 +210,8 @@ class AhoCorasickSpotter:
     @classmethod
     def from_annotations(
         cls,
-        notes: List[Dict],
-        annotations: List[Dict],
+        notes: list[dict],
+        annotations: list[dict],
         min_length: int = 2,
         require_boundaries: bool = True,
     ) -> "AhoCorasickSpotter":
@@ -244,4 +238,3 @@ class AhoCorasickSpotter:
         spotter.build()
 
         return spotter
-

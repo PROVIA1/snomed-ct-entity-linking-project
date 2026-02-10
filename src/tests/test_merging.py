@@ -44,9 +44,7 @@ class TestNormalizePredictionSchema:
 
     def test_preserves_existing_graph_type(self):
         """Existing graph_type is preserved."""
-        preds = [
-            {"note_id": "1", "start": 0, "end": 5, "text": "test", "graph_type": "finding"}
-        ]
+        preds = [{"note_id": "1", "start": 0, "end": 5, "text": "test", "graph_type": "finding"}]
         result = normalize_prediction_schema(preds)
         assert result[0]["graph_type"] == "finding"
 
@@ -91,9 +89,7 @@ class TestMergePredictions:
             {"note_id": "1", "start": 10, "end": 15, "text": "cough"},
         ]
 
-        result = merge_predictions(
-            [gliner_preds, aho_preds], source_names=["gliner", "aho"]
-        )
+        result = merge_predictions([gliner_preds, aho_preds], source_names=["gliner", "aho"])
         assert len(result) == 2
 
     def test_adds_source_tags(self):

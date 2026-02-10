@@ -13,26 +13,26 @@ Key components:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
-from typing import List, Dict, Any, Optional
+from typing import Any
 
 import numpy as np
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
-    PointStruct,
-    VectorParams,
-    PayloadSchemaType,
-    Filter,
     FieldCondition,
+    Filter,
     MatchAny,
+    PayloadSchemaType,
+    PointStruct,
     QueryRequest,
+    VectorParams,
 )
 
 from .config import load_config
 from .utils import norm_optional
-
 
 # Default fetch limit for search (fetch more, dedupe to topk)
 DEFAULT_FETCH_LIMIT = 5000
@@ -97,10 +97,8 @@ def ensure_collection(
         True
     """
     if recreate:
-        try:
+        with contextlib.suppress(Exception):
             client.delete_collection(collection_name)
-        except Exception:
-            pass
 
     # Check if collection exists
     try:
@@ -118,14 +116,12 @@ def ensure_collection(
 
     # Create payload indexes
     for field in ("concept_id", "semantic_tag", "source", "section"):
-        try:
+        with contextlib.suppress(Exception):
             client.create_payload_index(
                 collection_name=collection_name,
                 field_name=field,
                 field_schema=PayloadSchemaType.KEYWORD,
             )
-        except Exception:
-            pass
 
     return True
 
@@ -172,10 +168,7 @@ def make_point_id(
         >>> make_point_id("22298006", "Myocardial infarction", "snomed")
         12345678901234567  # stable hash
     """
-    if index_key:
-        key = f"{source}|{concept_id}|{index_key}"
-    else:
-        key = f"{source}|{concept_id}|{term}"
+    key = f"{source}|{concept_id}|{index_key}" if index_key else f"{source}|{concept_id}|{term}"
     return stable_hash64_id(key)
 
 
@@ -183,7 +176,7 @@ def upsert_vectors(
     client: QdrantClient,
     collection_name: str,
     vectors: np.ndarray,
-    payloads: List[Dict[str, Any]],
+    payloads: list[dict[str, Any]],
     batch_size: int = 1024,
     show_progress: bool = False,
 ) -> int:
@@ -218,11 +211,11 @@ def upsert_vectors(
         iterator = tqdm(iterator, desc="Upserting to Qdrant")
 
     for i in iterator:
-        batch_vectors = vectors[i:i + batch_size]
-        batch_payloads = payloads[i:i + batch_size]
+        batch_vectors = vectors[i : i + batch_size]
+        batch_payloads = payloads[i : i + batch_size]
 
         points = []
-        for vec, payload in zip(batch_vectors, batch_payloads):
+        for vec, payload in zip(batch_vectors, batch_payloads, strict=True):
             concept_id = norm_optional(payload.get("concept_id"))
             term = norm_optional(payload.get("term"))
             if concept_id is None or term is None:
@@ -267,9 +260,9 @@ def upsert_vectors(
 
 
 def dedupe_by_concept(
-    hits: List[Any],
+    hits: list[Any],
     topk: int,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """
     Deduplicate search hits by concept_id, keeping best score per concept.
 
@@ -283,7 +276,7 @@ def dedupe_by_concept(
     Returns:
         List of dicts with concept_id, score, semantic_tag, matched_term, source
     """
-    concept_best: Dict[str, Dict[str, Any]] = {}
+    concept_best: dict[str, dict[str, Any]] = {}
 
     for h in hits:
         p = getattr(h, "payload", None) or {}
@@ -315,9 +308,9 @@ def search_vectors(
     query_vector: np.ndarray,
     topk: int = 10,
     fetch_limit: int = DEFAULT_FETCH_LIMIT,
-    query_filter: Optional[Filter] = None,
+    query_filter: Filter | None = None,
     dedupe: bool = True,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """
     Search for similar vectors in Qdrant.
 
@@ -361,10 +354,10 @@ def search_filtered(
     client: QdrantClient,
     collection_name: str,
     query_vector: np.ndarray,
-    semantic_types: List[str],
+    semantic_types: list[str],
     topk: int = 10,
     fetch_limit: int = DEFAULT_FETCH_LIMIT,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """
     Search with semantic type filtering.
 
@@ -389,18 +382,16 @@ def search_filtered(
             )
         ]
     )
-    return search_vectors(
-        client, collection_name, query_vector, topk, fetch_limit, query_filter
-    )
+    return search_vectors(client, collection_name, query_vector, topk, fetch_limit, query_filter)
 
 
 def search_batch(
     client: QdrantClient,
     collection_name: str,
-    query_vectors: List[np.ndarray],
+    query_vectors: list[np.ndarray],
     topk: int = 10,
     fetch_limit: int = DEFAULT_FETCH_LIMIT,
-) -> List[List[Dict[str, Any]]]:
+) -> list[list[dict[str, Any]]]:
     """
     Batch search Qdrant - much faster than individual queries.
 
@@ -440,7 +431,7 @@ def search_batch(
 def get_collection_info(
     client: QdrantClient,
     collection_name: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Get information about a Qdrant collection.
 
@@ -462,4 +453,4 @@ def get_collection_info(
             "status": info.status,
         }
     except Exception as e:
-        raise RuntimeError(f"Collection '{collection_name}' not found: {e}")
+        raise RuntimeError(f"Collection '{collection_name}' not found: {e}") from e

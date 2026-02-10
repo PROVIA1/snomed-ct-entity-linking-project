@@ -2,21 +2,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from snomed_ct_entity_linking.data import extract_surface_forms
+from snomed_ct_entity_linking.mention_detection import AhoCorasickSpotter, Gliner
 from snomed_ct_entity_linking.types import GlinerPrediction
 from snomed_ct_entity_linking.utils import (
-    clean_mention_whitespace,
     align_offset_with_surface_form,
-    prune_overlapping_spans,
-    chunk_text,
-    normalize_whitespace,
     build_normalization_map,
+    chunk_text,
+    clean_mention_whitespace,
+    normalize_whitespace,
+    prune_overlapping_spans,
 )
-from snomed_ct_entity_linking.mention_detection import AhoCorasickSpotter, Gliner
-from snomed_ct_entity_linking.data import extract_surface_forms
 
 
 class TestCleanMentionWhitespace:
-
     def test_normalizes_whitespace(self):
         assert clean_mention_whitespace("  type  2\n\tdiabetes  ") == "type 2 diabetes"
 
@@ -25,7 +24,6 @@ class TestCleanMentionWhitespace:
 
 
 class TestAlignOffsetWithSurfaceForm:
-
     def test_trims_whitespace_and_punctuation(self):
         text = 'The ("diabetes") is here'
         start, end, mention = align_offset_with_surface_form(text, 4, 16)
@@ -42,7 +40,6 @@ class TestAlignOffsetWithSurfaceForm:
 
 
 class TestPruneOverlappingSpans:
-
     def test_overlapping_keeps_longest(self):
         predictions = [
             GlinerPrediction(start=0, end=5, text="heart", label="disease", score=0.9),
@@ -63,7 +60,6 @@ class TestPruneOverlappingSpans:
 
 
 class TestChunkText:
-
     def test_chunks_with_overlap(self):
         text = "a" * 200
         chunks = chunk_text(text, max_chars=100, overlap=20)
@@ -77,7 +73,6 @@ class TestChunkText:
 
 
 class TestNormalizeWhitespace:
-
     def test_collapses_multiple_spaces(self):
         assert normalize_whitespace("hello   world") == "hello world"
 
@@ -92,7 +87,6 @@ class TestNormalizeWhitespace:
 
 
 class TestBuildNormalizationMap:
-
     def test_maps_positions_correctly(self):
         text = "hello  world"  # Two spaces
         norm, pos_map = build_normalization_map(text)
@@ -107,7 +101,6 @@ class TestBuildNormalizationMap:
 
 
 class TestExtractSurfaceForms:
-
     def test_extracts_normalized_forms(self):
         notes = [{"note_id": "1", "text": "Patient has Chest Pain and fever."}]
         annotations = [
@@ -137,7 +130,6 @@ class TestExtractSurfaceForms:
 
 
 class TestAhoCorasickSpotter:
-
     def test_spots_exact_matches(self):
         spotter = AhoCorasickSpotter()
         spotter.add_forms({"diabetes", "chest pain"})
@@ -194,7 +186,7 @@ class TestAhoCorasickSpotter:
         text = "chest pain here"
         matches = spotter.spot(text)
         assert len(matches) == 1
-        assert text[matches[0]["start"]:matches[0]["end"]] == "pain"
+        assert text[matches[0]["start"] : matches[0]["end"]] == "pain"
 
     def test_raises_if_not_built(self):
         spotter = AhoCorasickSpotter()

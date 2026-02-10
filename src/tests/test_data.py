@@ -1,11 +1,9 @@
-import pytest
-
 from snomed_ct_entity_linking.data import (
-    extract_mention_text,
-    create_note_text_lookup,
     build_parent_map,
-    get_descendants,
     clean_annotations,
+    create_note_text_lookup,
+    extract_mention_text,
+    get_descendants,
 )
 
 
@@ -32,7 +30,6 @@ class TestExtractMentionText:
 
 
 class TestCreateNoteTextLookup:
-
     def test_creates_dict_from_notes(self):
         notes = [
             {"note_id": "A", "text": "First note"},
@@ -161,10 +158,10 @@ class TestCleanAnnotations:
 
     def test_mixed_annotations(self):
         annotations = [
-            {"note_id": "1", "start": 0, "end": 5, "concept_id": "100"},   # procedure
-            {"note_id": "1", "start": 10, "end": 15, "concept_id": "200"}, # finding
-            {"note_id": "1", "start": 20, "end": 25, "concept_id": "999"}, # inactive
-            {"note_id": "1", "start": 30, "end": 35, "concept_id": "888"}, # not clinical
+            {"note_id": "1", "start": 0, "end": 5, "concept_id": "100"},  # procedure
+            {"note_id": "1", "start": 10, "end": 15, "concept_id": "200"},  # finding
+            {"note_id": "1", "start": 20, "end": 25, "concept_id": "999"},  # inactive
+            {"note_id": "1", "start": 30, "end": 35, "concept_id": "888"},  # not clinical
         ]
         active = {100, 200, 888}
         proc_set = {100}
@@ -175,5 +172,3 @@ class TestCleanAnnotations:
         assert len(result) == 2
         concept_ids = {a["concept_id"] for a in result}
         assert concept_ids == {"100", "200"}
-
-

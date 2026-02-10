@@ -13,8 +13,8 @@ The blacklist workflow:
 4. Apply blacklist to filter future predictions
 """
 
-from pathlib import Path
 import json
+from pathlib import Path
 
 
 def compute_span_iou(
@@ -197,9 +197,7 @@ def generate_blacklist(
         >>> "noisy" in blacklist
         True
     """
-    term_stats = compute_term_precision(
-        predictions, gold_annotations, iou_threshold, text_key
-    )
+    term_stats = compute_term_precision(predictions, gold_annotations, iou_threshold, text_key)
 
     blacklist = set()
     for term, stats in term_stats.items():
@@ -254,10 +252,7 @@ def filter_by_blacklist(
 
     for pred in predictions:
         term = pred.get(text_key, "")
-        if isinstance(term, str):
-            normalized = term.lower().strip()
-        else:
-            normalized = ""
+        normalized = term.lower().strip() if isinstance(term, str) else ""
 
         if normalized in blacklist:
             removed += 1
@@ -288,17 +283,15 @@ def load_blacklist(path: str | Path) -> set[str]:
     if not path.exists():
         raise FileNotFoundError(f"Blacklist file not found: {path}")
 
-    with open(path, "r", encoding="utf-8") as file:
+    with open(path, encoding="utf-8") as file:
         data = json.load(file)
 
     if isinstance(data, list):
-        return set(term.lower().strip() for term in data)
+        return {term.lower().strip() for term in data}
     elif isinstance(data, dict) and "blacklist" in data:
-        return set(term.lower().strip() for term in data["blacklist"])
+        return {term.lower().strip() for term in data["blacklist"]}
     else:
-        raise ValueError(
-            "Invalid blacklist format: expected list or dict with 'blacklist' key"
-        )
+        raise ValueError("Invalid blacklist format: expected list or dict with 'blacklist' key")
 
 
 def save_blacklist(blacklist: set[str], path: str | Path) -> None:

@@ -12,30 +12,29 @@ Key components:
 
 from __future__ import annotations
 
-from typing import List, Optional, Dict, Any
+from typing import Any
 
 import pandas as pd
 from tqdm import tqdm
 
 from .config import load_config
 from .constants import (
-    TYPE_TO_PARENT,
-    VALID_PARENT_TYPES,
-    NOISY_SECTIONS,
     DEFAULT_CONTEXT_WINDOW,
+    NOISY_SECTIONS,
+    TYPE_TO_PARENT,
 )
 from .embedding import KrissbertEncoder
-from .types import LinkingCandidate, LinkedMention
+from .types import LinkedMention, LinkingCandidate
 from .utils import extract_context_window, extract_sections, get_section_for_span
 from .vector_store import (
     connect_qdrant,
+    get_collection_info,
     search_batch,
     search_filtered,
-    get_collection_info,
 )
 
 
-def get_parent_type(type_str: Optional[str]) -> Optional[str]:
+def get_parent_type(type_str: str | None) -> str | None:
     """
     Map a semantic type string to its parent category.
 
@@ -83,7 +82,7 @@ def get_parent_type(type_str: Optional[str]) -> Optional[str]:
     return None
 
 
-def get_filter_types_for_mention(mention_type: Optional[str]) -> Optional[List[str]]:
+def get_filter_types_for_mention(mention_type: str | None) -> list[str] | None:
     """
     Get the list of semantic_tag values to filter on for a mention type.
 
@@ -106,14 +105,12 @@ def get_filter_types_for_mention(mention_type: Optional[str]) -> Optional[List[s
     if parent is None:
         return None
 
-    if parent == "procedure":
-        return ["procedure", "regime/therapy"]
-    elif parent == "body structure":
-        return ["body structure", "morphologic abnormality", "cell structure"]
-    elif parent == "finding":
-        return ["finding", "disorder"]
-    else:
-        return None
+    type_mappings = {
+        "procedure": ["procedure", "regime/therapy"],
+        "body structure": ["body structure", "morphologic abnormality", "cell structure"],
+        "finding": ["finding", "disorder"],
+    }
+    return type_mappings.get(parent)
 
 
 class EntityLinker:
@@ -177,7 +174,7 @@ class EntityLinker:
         batch_size: int = 256,
         filter_noisy_sections: bool = False,
         show_progress: bool = True,
-    ) -> List[LinkedMention]:
+    ) -> list[LinkedMention]:
         """
         Link mentions to SNOMED concepts.
 
@@ -195,8 +192,8 @@ class EntityLinker:
         mentions = mentions.copy()
 
         # Pre-compute sections for all notes
-        note_sections: Dict[str, Dict[str, tuple]] = {}
-        note_texts: Dict[str, str] = {}
+        note_sections: dict[str, dict[str, tuple]] = {}
+        note_texts: dict[str, str] = {}
 
         for _, row in notes.iterrows():
             note_id = str(row["note_id"])
@@ -208,8 +205,8 @@ class EntityLinker:
                 note_sections[note_id] = {}
 
         # Build query triples
-        query_triples: List[tuple[str, str, str]] = []
-        mention_data: List[Dict[str, Any]] = []
+        query_triples: list[tuple[str, str, str]] = []
+        mention_data: list[dict[str, Any]] = []
 
         for _, row in mentions.iterrows():
             note_id = str(row.get("note_id", ""))
@@ -237,14 +234,16 @@ class EntityLinker:
                 context_used = False
 
             query_triples.append((left_ctx, mention_text, right_ctx))
-            mention_data.append({
-                "note_id": note_id,
-                "start": start,
-                "end": end,
-                "mention": mention_text,
-                "section": section,
-                "context_used": context_used,
-            })
+            mention_data.append(
+                {
+                    "note_id": note_id,
+                    "start": start,
+                    "end": end,
+                    "mention": mention_text,
+                    "section": section,
+                    "context_used": context_used,
+                }
+            )
 
         # Encode all queries
         if show_progress:
@@ -260,7 +259,7 @@ class EntityLinker:
         if show_progress:
             print(f"Searching Qdrant in batches of {batch_size}...")
 
-        all_candidates: List[List[Dict]] = []
+        all_candidates: list[list[dict]] = []
         iterator = range(0, len(embeddings), batch_size)
         if show_progress:
             iterator = tqdm(iterator, desc="Batch search")
@@ -277,20 +276,22 @@ class EntityLinker:
             all_candidates.extend(batch_results)
 
         # Build results
-        results: List[LinkedMention] = []
+        results: list[LinkedMention] = []
 
         for i, data in enumerate(mention_data):
             # Skip noisy sections if requested
             if filter_noisy_sections and data["section"] in NOISY_SECTIONS:
-                results.append(LinkedMention(
-                    note_id=data["note_id"],
-                    start=data["start"],
-                    end=data["end"],
-                    mention=data["mention"],
-                    candidates=[],
-                    section=data["section"],
-                    context_used=data["context_used"],
-                ))
+                results.append(
+                    LinkedMention(
+                        note_id=data["note_id"],
+                        start=data["start"],
+                        end=data["end"],
+                        mention=data["mention"],
+                        candidates=[],
+                        section=data["section"],
+                        context_used=data["context_used"],
+                    )
+                )
                 continue
 
             # Build candidates
@@ -305,15 +306,17 @@ class EntityLinker:
                 for c in all_candidates[i]
             ]
 
-            results.append(LinkedMention(
-                note_id=data["note_id"],
-                start=data["start"],
-                end=data["end"],
-                mention=data["mention"],
-                candidates=candidates,
-                section=data["section"],
-                context_used=data["context_used"],
-            ))
+            results.append(
+                LinkedMention(
+                    note_id=data["note_id"],
+                    start=data["start"],
+                    end=data["end"],
+                    mention=data["mention"],
+                    candidates=candidates,
+                    section=data["section"],
+                    context_used=data["context_used"],
+                )
+            )
 
         return results
 
@@ -321,7 +324,7 @@ class EntityLinker:
         self,
         text: str,
         topk: int = 10,
-    ) -> List[LinkingCandidate]:
+    ) -> list[LinkingCandidate]:
         """
         Link a single text/term to SNOMED concepts (no context).
 
@@ -345,6 +348,7 @@ class EntityLinker:
 
         # Search
         from .vector_store import search_vectors
+
         results = search_vectors(
             self.client,
             self.collection_name,
@@ -368,7 +372,7 @@ class EntityLinker:
         text: str,
         semantic_type: str,
         topk: int = 10,
-    ) -> List[LinkingCandidate]:
+    ) -> list[LinkingCandidate]:
         """
         Link a single text with semantic type filtering.
 

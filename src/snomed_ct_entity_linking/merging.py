@@ -53,10 +53,7 @@ def normalize_prediction_schema(
 
         # Get and validate text
         text = result["text"]
-        if isinstance(text, str):
-            text = text.strip()
-        else:
-            text = ""
+        text = text.strip() if isinstance(text, str) else ""
 
         # Skip empty mentions
         if not text:
@@ -114,7 +111,7 @@ def merge_predictions(
         )
 
     merged = []
-    for predictions, source in zip(prediction_sources, source_names):
+    for predictions, source in zip(prediction_sources, source_names, strict=True):
         normalized = normalize_prediction_schema(predictions, source=source)
         merged.extend(normalized)
 
@@ -155,9 +152,8 @@ def deduplicate_spans(
         return [], 0
 
     # Validate score key for highest_score strategy
-    if strategy == "highest_score":
-        if "score" not in spans[0]:
-            raise ValueError("Strategy 'highest_score' requires 'score' key in spans")
+    if strategy == "highest_score" and "score" not in spans[0]:
+        raise ValueError("Strategy 'highest_score' requires 'score' key in spans")
 
     # Group by note_id
     by_note: dict[str, list[dict]] = {}
@@ -170,7 +166,7 @@ def deduplicate_spans(
     kept_spans = []
     total_removed = 0
 
-    for note_id, note_spans in by_note.items():
+    for _note_id, note_spans in by_note.items():
         # Sort based on strategy
         if strategy == "longest_wins":
             # Longest first, then earliest start, then earliest end
@@ -202,8 +198,7 @@ def deduplicate_spans(
 
             # Check overlap with kept intervals
             overlaps = any(
-                start < kept_end and kept_start < end
-                for kept_start, kept_end in kept_intervals
+                start < kept_end and kept_start < end for kept_start, kept_end in kept_intervals
             )
 
             if not overlaps:
@@ -213,8 +208,6 @@ def deduplicate_spans(
                 total_removed += 1
 
     # Sort final result by (note_id, start, end)
-    kept_spans.sort(
-        key=lambda s: (str(s.get("note_id", "")), int(s["start"]), int(s["end"]))
-    )
+    kept_spans.sort(key=lambda s: (str(s.get("note_id", "")), int(s["start"]), int(s["end"])))
 
     return kept_spans, total_removed

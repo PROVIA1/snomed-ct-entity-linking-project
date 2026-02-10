@@ -16,31 +16,27 @@ Key components:
 
 from __future__ import annotations
 
-import csv
 from pathlib import Path
-from typing import Dict, Set, Optional
 
 import pandas as pd
 from tqdm import tqdm
 
-from .config import load_config
 from .constants import (
-    RELATIONSHIP_TYPES,
     INVALID_VOCABS,
-    NOISY_SECTIONS,
     NO_CONTEXT_SECTIONS,
+    NOISY_SECTIONS,
+    RELATIONSHIP_TYPES,
 )
-from .data import load_terms_from_parquet, load_snomed_rf2_data
+from .data import load_terms_from_parquet
 from .embedding import KrissbertEncoder
-from .types import IndexedTerm
 from .utils import (
+    clean_mention,
     extract_context_window,
     extract_sections,
     get_section_for_span,
     norm_optional,
-    clean_mention,
 )
-from .vector_store import connect_qdrant, ensure_collection, upsert_vectors
+from .vector_store import ensure_collection, upsert_vectors
 
 
 def load_snomed_terms_for_indexing(
@@ -94,16 +90,24 @@ def load_train_mentions_with_context(
         DataFrame with columns: concept_id, term, left_ctx, right_ctx,
         semantic_tag, source, section
     """
-    from .data import load_notes, load_annotations
+    from .data import load_annotations, load_notes
 
     notes_path = Path(notes_path)
     annotations_path = Path(annotations_path)
 
     if not notes_path.exists() or not annotations_path.exists():
         # Return empty DataFrame if files don't exist
-        return pd.DataFrame(columns=[
-            "concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"
-        ])
+        return pd.DataFrame(
+            columns=[
+                "concept_id",
+                "term",
+                "left_ctx",
+                "right_ctx",
+                "semantic_tag",
+                "source",
+                "section",
+            ]
+        )
 
     notes = load_notes(notes_path)
     annotations = load_annotations(annotations_path)
@@ -155,25 +159,37 @@ def load_train_mentions_with_context(
         else:
             left_ctx, _, right_ctx = extract_context_window(text, start, end, context_window)
 
-        results.append({
-            "concept_id": str(ann["concept_id"]),
-            "term": mention_clean,
-            "left_ctx": left_ctx,
-            "right_ctx": right_ctx,
-            "semantic_tag": None,  # Will be filled from SNOMED later
-            "source": "train_prototype",
-            "section": section,
-        })
+        results.append(
+            {
+                "concept_id": str(ann["concept_id"]),
+                "term": mention_clean,
+                "left_ctx": left_ctx,
+                "right_ctx": right_ctx,
+                "semantic_tag": None,  # Will be filled from SNOMED later
+                "source": "train_prototype",
+                "section": section,
+            }
+        )
 
     if not results:
-        return pd.DataFrame(columns=[
-            "concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"
-        ])
+        return pd.DataFrame(
+            columns=[
+                "concept_id",
+                "term",
+                "left_ctx",
+                "right_ctx",
+                "semantic_tag",
+                "source",
+                "section",
+            ]
+        )
 
     df = pd.DataFrame(results)
 
     # Deduplicate by concept_id + term + context
-    df["dedup_key"] = df["concept_id"] + "|" + df["term"] + "|" + df["left_ctx"] + "|" + df["right_ctx"]
+    df["dedup_key"] = (
+        df["concept_id"] + "|" + df["term"] + "|" + df["left_ctx"] + "|" + df["right_ctx"]
+    )
     df = df.drop_duplicates(subset=["dedup_key"]).drop(columns=["dedup_key"])
 
     return df
@@ -182,7 +198,7 @@ def load_train_mentions_with_context(
 def load_athena_synonyms(
     concept_path: str | Path,
     relationship_path: str | Path,
-    snomed_concept_ids: Set[str],
+    snomed_concept_ids: set[str],
 ) -> pd.DataFrame:
     """
     Load OMOP/Athena synonyms that map to SNOMED concepts.
@@ -202,9 +218,17 @@ def load_athena_synonyms(
     relationship_path = Path(relationship_path)
 
     if not concept_path.exists() or not relationship_path.exists():
-        return pd.DataFrame(columns=[
-            "concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"
-        ])
+        return pd.DataFrame(
+            columns=[
+                "concept_id",
+                "term",
+                "left_ctx",
+                "right_ctx",
+                "semantic_tag",
+                "source",
+                "section",
+            ]
+        )
 
     # Load Athena concepts
     concepts = pd.read_csv(
@@ -256,15 +280,17 @@ def load_athena_synonyms(
     athena_syns["left_ctx"] = ""
     athena_syns["right_ctx"] = ""
 
-    return athena_syns[["concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"]]
+    return athena_syns[
+        ["concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"]
+    ]
 
 
 def generate_ontology_pseudosentences(
     terms_df: pd.DataFrame,
     relationships: list[dict],
-    desc_lookup: Dict[str, str],
-    text_defs: Dict[str, str],
-    concept_id_to_tag: Dict[str, str],
+    desc_lookup: dict[str, str],
+    text_defs: dict[str, str],
+    concept_id_to_tag: dict[str, str],
     source_name: str = "snomed_ontology",
     max_sentences_per_concept: int = 10,
 ) -> pd.DataFrame:
@@ -292,12 +318,20 @@ def generate_ontology_pseudosentences(
         DataFrame with pseudo-sentence entries ready for indexing
     """
     if not relationships:
-        return pd.DataFrame(columns=[
-            "concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"
-        ])
+        return pd.DataFrame(
+            columns=[
+                "concept_id",
+                "term",
+                "left_ctx",
+                "right_ctx",
+                "semantic_tag",
+                "source",
+                "section",
+            ]
+        )
 
     # Group relationships by source concept
-    rel_groups: Dict[str, list] = {}
+    rel_groups: dict[str, list] = {}
     for rel in relationships:
         source_id = rel["sourceId"]
         if source_id not in rel_groups:
@@ -309,7 +343,9 @@ def generate_ontology_pseudosentences(
     # Get unique concept_id + term pairs
     term_pairs = terms_df[["concept_id", "term"]].drop_duplicates()
 
-    for _, row in tqdm(term_pairs.iterrows(), total=len(term_pairs), desc=f"Generating {source_name}"):
+    for _, row in tqdm(
+        term_pairs.iterrows(), total=len(term_pairs), desc=f"Generating {source_name}"
+    ):
         concept_id = row["concept_id"]
         term = row["term"]
 
@@ -319,19 +355,21 @@ def generate_ontology_pseudosentences(
         # If no relationships, try text definition
         if concept_id not in rel_groups:
             if concept_id in text_defs:
-                pseudo_sentences.append({
-                    "concept_id": concept_id,
-                    "term": term,
-                    "left_ctx": "Definition of",
-                    "right_ctx": f": {text_defs[concept_id]}",
-                    "semantic_tag": semantic_tag,
-                    "source": source_name,
-                    "section": None,
-                })
+                pseudo_sentences.append(
+                    {
+                        "concept_id": concept_id,
+                        "term": term,
+                        "left_ctx": "Definition of",
+                        "right_ctx": f": {text_defs[concept_id]}",
+                        "semantic_tag": semantic_tag,
+                        "source": source_name,
+                        "section": None,
+                    }
+                )
             continue
 
         group = rel_groups[concept_id]
-        rel_info: Dict[str, list] = {}
+        rel_info: dict[str, list] = {}
         parents = []
 
         for rel in group:
@@ -356,25 +394,31 @@ def generate_ontology_pseudosentences(
 
         # Definition entry
         if concept_id in text_defs:
-            concept_entries.append({
-                "left_ctx": "Definition of",
-                "right_ctx": f": {text_defs[concept_id]}",
-            })
+            concept_entries.append(
+                {
+                    "left_ctx": "Definition of",
+                    "right_ctx": f": {text_defs[concept_id]}",
+                }
+            )
 
         # Parent (Is-a) entries
         for parent_term in parents[:3]:
-            concept_entries.append({
-                "left_ctx": "A",
-                "right_ctx": f"{tag_part} is a type of {parent_term}.",
-            })
+            concept_entries.append(
+                {
+                    "left_ctx": "A",
+                    "right_ctx": f"{tag_part} is a type of {parent_term}.",
+                }
+            )
 
         # Relationship entries
         for rel_name, values in rel_info.items():
             for value in values[:2]:
-                concept_entries.append({
-                    "left_ctx": "",
-                    "right_ctx": f". {rel_name}: {value}.",
-                })
+                concept_entries.append(
+                    {
+                        "left_ctx": "",
+                        "right_ctx": f". {rel_name}: {value}.",
+                    }
+                )
 
         # Combined entry
         if parents and rel_info:
@@ -385,31 +429,45 @@ def generate_ontology_pseudosentences(
                     key_rels.append(f"{rel_name.lower()}: {rel_info[rel_name][0]}")
             if key_rels:
                 rel_str = ", ".join(key_rels[:3])
-                concept_entries.append({
-                    "left_ctx": "",
-                    "right_ctx": f" is a {parent_str} with {rel_str}.",
-                })
+                concept_entries.append(
+                    {
+                        "left_ctx": "",
+                        "right_ctx": f" is a {parent_str} with {rel_str}.",
+                    }
+                )
 
         for entry in concept_entries[:max_sentences_per_concept]:
-            pseudo_sentences.append({
-                "concept_id": concept_id,
-                "term": term,
-                "left_ctx": entry["left_ctx"],
-                "right_ctx": entry["right_ctx"],
-                "semantic_tag": semantic_tag,
-                "source": source_name,
-                "section": None,
-            })
+            pseudo_sentences.append(
+                {
+                    "concept_id": concept_id,
+                    "term": term,
+                    "left_ctx": entry["left_ctx"],
+                    "right_ctx": entry["right_ctx"],
+                    "semantic_tag": semantic_tag,
+                    "source": source_name,
+                    "section": None,
+                }
+            )
 
     if not pseudo_sentences:
-        return pd.DataFrame(columns=[
-            "concept_id", "term", "left_ctx", "right_ctx", "semantic_tag", "source", "section"
-        ])
+        return pd.DataFrame(
+            columns=[
+                "concept_id",
+                "term",
+                "left_ctx",
+                "right_ctx",
+                "semantic_tag",
+                "source",
+                "section",
+            ]
+        )
 
     df = pd.DataFrame(pseudo_sentences)
 
     # Deduplicate
-    df["dedup_key"] = df["concept_id"] + "|" + df["term"] + "|" + df["left_ctx"] + "|" + df["right_ctx"]
+    df["dedup_key"] = (
+        df["concept_id"] + "|" + df["term"] + "|" + df["left_ctx"] + "|" + df["right_ctx"]
+    )
     df = df.drop_duplicates(subset=["dedup_key"]).drop(columns=["dedup_key"])
 
     return df
@@ -451,9 +509,9 @@ class SnomedIndexBuilder:
     def build(
         self,
         terms_df: pd.DataFrame,
-        train_df: Optional[pd.DataFrame] = None,
-        athena_df: Optional[pd.DataFrame] = None,
-        ontology_df: Optional[pd.DataFrame] = None,
+        train_df: pd.DataFrame | None = None,
+        athena_df: pd.DataFrame | None = None,
+        ontology_df: pd.DataFrame | None = None,
         batch_size: int = 256,
         show_progress: bool = True,
         recreate_collection: bool = False,
@@ -486,11 +544,15 @@ class SnomedIndexBuilder:
 
         # Deduplicate
         all_df["dedup_key"] = (
-            all_df["source"] + "|" +
-            all_df["concept_id"] + "|" +
-            all_df["term"] + "|" +
-            all_df["left_ctx"].fillna("") + "|" +
-            all_df["right_ctx"].fillna("")
+            all_df["source"]
+            + "|"
+            + all_df["concept_id"]
+            + "|"
+            + all_df["term"]
+            + "|"
+            + all_df["left_ctx"].fillna("")
+            + "|"
+            + all_df["right_ctx"].fillna("")
         )
         all_df = all_df.drop_duplicates(subset=["dedup_key"]).drop(columns=["dedup_key"])
         all_df = all_df.reset_index(drop=True)
@@ -530,7 +592,7 @@ class SnomedIndexBuilder:
 
         # Upsert to Qdrant
         if show_progress:
-            print(f"\nUpserting to Qdrant...")
+            print("\nUpserting to Qdrant...")
 
         total_upserted = upsert_vectors(
             self.client,
@@ -543,6 +605,7 @@ class SnomedIndexBuilder:
 
         if show_progress:
             from .vector_store import get_collection_info
+
             info = get_collection_info(self.client, self.collection_name)
             print(f"\nCollection '{self.collection_name}' has {info['points_count']:,} points")
 

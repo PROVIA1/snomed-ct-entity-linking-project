@@ -1,9 +1,10 @@
 """Shared pytest fixtures for SNOMED CT Entity Linking tests."""
 
-import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-from snomed_ct_entity_linking.types import LinkingCandidate, LinkedMention
+import pytest
+
+from snomed_ct_entity_linking.types import LinkingCandidate
 
 
 @pytest.fixture
@@ -12,7 +13,7 @@ def sample_note():
     return {
         "note_id": "test-001",
         "text": "Patient presents with chest pain and shortness of breath. "
-                "History of myocardial infarction. Recommend cardiac catheterization.",
+        "History of myocardial infarction. Recommend cardiac catheterization.",
     }
 
 
@@ -21,8 +22,18 @@ def sample_annotations():
     """Sample annotations for testing."""
     return [
         {"note_id": "test-001", "start": 22, "end": 32, "concept_id": "29857009"},  # chest pain
-        {"note_id": "test-001", "start": 37, "end": 56, "concept_id": "267036007"},  # shortness of breath
-        {"note_id": "test-001", "start": 69, "end": 90, "concept_id": "22298006"},  # myocardial infarction
+        {
+            "note_id": "test-001",
+            "start": 37,
+            "end": 56,
+            "concept_id": "267036007",
+        },  # shortness of breath
+        {
+            "note_id": "test-001",
+            "start": 69,
+            "end": 90,
+            "concept_id": "22298006",
+        },  # myocardial infarction
     ]
 
 

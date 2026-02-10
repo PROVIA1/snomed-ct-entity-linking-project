@@ -1,5 +1,4 @@
 from dataclasses import dataclass, field
-from typing import Optional
 
 
 @dataclass
@@ -14,24 +13,27 @@ class GlinerPrediction:
 @dataclass
 class SnomedTerm:
     """A SNOMED CT term with its concept ID and metadata."""
+
     concept_id: str
     term: str
     semantic_tag: str
-    desc_type_id: Optional[str] = None
+    desc_type_id: str | None = None
 
 
 @dataclass
 class SnomedRelationship:
     """A SNOMED CT relationship between two concepts."""
+
     source_id: str
     destination_id: str
     type_id: str
-    type_name: Optional[str] = None
+    type_name: str | None = None
 
 
 @dataclass
 class SnomedTextDefinition:
     """A SNOMED CT text definition for a concept."""
+
     concept_id: str
     definition: str
 
@@ -39,6 +41,7 @@ class SnomedTextDefinition:
 @dataclass
 class ClinicalNote:
     """A clinical note from PhysioNet MIMIC-IV dataset."""
+
     note_id: str
     text: str
 
@@ -46,6 +49,7 @@ class ClinicalNote:
 @dataclass
 class Annotation:
     """A span annotation linking text to a SNOMED CT concept."""
+
     note_id: str
     start: int
     end: int
@@ -69,6 +73,7 @@ class FilteredSpan:
         score: Confidence score from the detector (0.0-1.0).
         drop_reason: If filtered out, the reason why (None if kept).
     """
+
     note_id: str
     start: int
     end: int
@@ -76,7 +81,7 @@ class FilteredSpan:
     source: str = ""
     graph_type: str = ""
     score: float = 0.0
-    drop_reason: Optional[str] = None
+    drop_reason: str | None = None
 
 
 @dataclass
@@ -92,6 +97,7 @@ class TermStats:
         false_positives: Count of spans not matching any gold annotation.
         precision: TP / (TP + FP), or 0.0 if no occurrences.
     """
+
     term: str
     true_positives: int
     false_positives: int
@@ -117,10 +123,11 @@ class LinkingCandidate:
         semantic_tag: SNOMED semantic tag (e.g., "disorder", "finding").
         source: Source of the indexed term (e.g., "snomed", "train_prototype").
     """
+
     concept_id: str
     score: float
     matched_term: str
-    semantic_tag: Optional[str] = None
+    semantic_tag: str | None = None
     source: str = "snomed"
 
 
@@ -139,12 +146,13 @@ class LinkedMention:
         section: Clinical note section containing the mention (if detected).
         context_used: Whether surrounding context was used for encoding.
     """
+
     note_id: str
     start: int
     end: int
     mention: str
     candidates: list[LinkingCandidate] = field(default_factory=list)
-    section: Optional[str] = None
+    section: str | None = None
     context_used: bool = False
 
 
@@ -164,10 +172,11 @@ class IndexedTerm:
         source: Source of the term (e.g., "snomed", "train_prototype", "athena_omop").
         section: Clinical note section (for training prototypes).
     """
+
     concept_id: str
     term: str
     left_ctx: str = ""
     right_ctx: str = ""
-    semantic_tag: Optional[str] = None
+    semantic_tag: str | None = None
     source: str = "snomed"
-    section: Optional[str] = None
+    section: str | None = None

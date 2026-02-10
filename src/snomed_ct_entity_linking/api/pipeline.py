@@ -7,22 +7,19 @@ Combines mention detection (GLiNER + Aho-Corasick) with entity linking
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
 from ..blacklist import load_blacklist
-from ..config import load_config
 from ..entity_linking import EntityLinker
 from ..mention_detection import AhoCorasickSpotter, Gliner
 from ..merging import deduplicate_spans, merge_predictions
 from ..preprocessing import SpanFilter, SpanFilterConfig
-from ..types import LinkingCandidate
 
 if TYPE_CHECKING:
-    from .models import CandidateResponse, LinkedSpan
+    pass
 
 
 class EntityLinkingPipeline:
@@ -62,8 +59,6 @@ class EntityLinkingPipeline:
             blacklist_path: Path to blacklist JSON for filtering
             topk: Number of SNOMED candidates per mention
         """
-        config = load_config()
-
         # Default labels if not provided
         self.gliner_labels = gliner_labels or ["procedure", "finding", "body structure"]
         self.topk = topk
@@ -106,7 +101,7 @@ class EntityLinkingPipeline:
         if not path.exists():
             raise FileNotFoundError(f"Surface forms file not found: {path}")
 
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             forms = set(json.load(f))
 
         spotter = AhoCorasickSpotter(require_boundaries=True)
@@ -185,7 +180,9 @@ class EntityLinkingPipeline:
                     "concept_id": c.concept_id,
                     "score": c.score,
                     "matched_term": c.matched_term,
-                    "fsn": f"{c.matched_term} ({c.semantic_tag})" if c.semantic_tag else c.matched_term,
+                    "fsn": f"{c.matched_term} ({c.semantic_tag})"
+                    if c.semantic_tag
+                    else c.matched_term,
                     "semantic_tag": c.semantic_tag,
                     "source": c.source,
                 }
@@ -201,14 +198,16 @@ class EntityLinkingPipeline:
                     entity_type = span.get("label")  # GLiNER label is the entity type
                     break
 
-            results.append({
-                "start": mention.start,
-                "end": mention.end,
-                "mention": mention.mention,
-                "entity_type": entity_type,
-                "candidates": candidates,
-                "source": source,
-            })
+            results.append(
+                {
+                    "start": mention.start,
+                    "end": mention.end,
+                    "mention": mention.mention,
+                    "entity_type": entity_type,
+                    "candidates": candidates,
+                    "source": source,
+                }
+            )
 
         return results
 

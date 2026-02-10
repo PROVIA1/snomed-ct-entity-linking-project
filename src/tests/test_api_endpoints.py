@@ -1,11 +1,10 @@
 """Tests for FastAPI endpoints."""
 
 import pytest
-from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
-from snomed_ct_entity_linking.api.main import app
 from snomed_ct_entity_linking.api.dependencies import get_pipeline
+from snomed_ct_entity_linking.api.main import app
 
 
 @pytest.fixture
@@ -86,10 +85,7 @@ class TestLinkTextEndpoint:
 
     def test_link_text_valid_request(self, client):
         """Test link-text endpoint with valid request."""
-        response = client.post(
-            "/link-text",
-            json={"text": "myocardial infarction"}
-        )
+        response = client.post("/link-text", json={"text": "myocardial infarction"})
         assert response.status_code == 200
         data = response.json()
         assert data["text"] == "myocardial infarction"
@@ -99,18 +95,12 @@ class TestLinkTextEndpoint:
 
     def test_link_text_custom_topk(self, client):
         """Test link-text endpoint with custom topk."""
-        response = client.post(
-            "/link-text",
-            json={"text": "chest pain", "topk": 5}
-        )
+        response = client.post("/link-text", json={"text": "chest pain", "topk": 5})
         assert response.status_code == 200
 
     def test_link_text_returns_candidates(self, client):
         """Test that link-text returns candidates."""
-        response = client.post(
-            "/link-text",
-            json={"text": "myocardial infarction"}
-        )
+        response = client.post("/link-text", json={"text": "myocardial infarction"})
         data = response.json()
         assert len(data["candidates"]) > 0
         candidate = data["candidates"][0]

@@ -1,9 +1,8 @@
 """Tests for CLI modules."""
 
-import json
+from unittest.mock import MagicMock, mock_open, patch
+
 import pytest
-from pathlib import Path
-from unittest.mock import MagicMock, patch, mock_open
 
 
 class TestExtractTermsCLI:
@@ -12,9 +11,7 @@ class TestExtractTermsCLI:
     @patch("snomed_ct_entity_linking.cli.extract_terms.load_config")
     @patch("snomed_ct_entity_linking.cli.extract_terms.extract_snomed_terms")
     @patch("snomed_ct_entity_linking.cli.extract_terms.save_to_parquet")
-    def test_main_calls_extract_and_save(
-        self, mock_save, mock_extract, mock_config
-    ):
+    def test_main_calls_extract_and_save(self, mock_save, mock_extract, mock_config):
         """Test that main() calls extract_snomed_terms and save_to_parquet."""
         from snomed_ct_entity_linking.cli.extract_terms import main
 
@@ -37,7 +34,7 @@ class TestExtractTermsCLI:
     @patch("snomed_ct_entity_linking.cli.extract_terms.load_config")
     @patch("snomed_ct_entity_linking.cli.extract_terms.extract_snomed_terms")
     @patch("snomed_ct_entity_linking.cli.extract_terms.save_to_parquet")
-    def test_main_uses_config_paths(self, mock_save, mock_extract, mock_config):
+    def test_main_uses_config_paths(self, _mock_save, mock_extract, mock_config):
         """Test that main() uses paths from config."""
         from snomed_ct_entity_linking.cli.extract_terms import main
 
@@ -66,15 +63,16 @@ class TestExtractSurfaceFormsCLI:
     def test_main_extracts_and_saves(
         self,
         mock_path,
-        mock_file,
+        _mock_file,
         mock_extract_sf,
         mock_load_ann,
         mock_load_notes,
         mock_config,
     ):
         """Test that main() extracts surface forms and saves to JSON."""
-        from snomed_ct_entity_linking.cli.extract_surface_forms import main
         import sys
+
+        from snomed_ct_entity_linking.cli.extract_surface_forms import main
 
         # Setup mocks
         mock_config.return_value.data.physionet.train_notes = "notes.csv"
@@ -89,7 +87,7 @@ class TestExtractSurfaceFormsCLI:
         mock_path.return_value = mock_path_instance
 
         # Mock sys.argv for argparse
-        with patch.object(sys, 'argv', ['extract-surface-forms']):
+        with patch.object(sys, "argv", ["extract-surface-forms"]):
             main()
 
         # Verify extraction was called
@@ -151,16 +149,17 @@ class TestBuildIndexCLI:
     def test_main_loads_all_data_sources(
         self,
         mock_builder,
-        mock_qdrant,
-        mock_encoder,
+        _mock_qdrant,
+        _mock_encoder,
         mock_athena,
         mock_train,
         mock_snomed,
         mock_config,
     ):
         """Test that main() loads all data sources."""
-        import pandas as pd
         import sys
+
+        import pandas as pd
 
         # Setup config mock
         mock_config.return_value.data.terms_parquet = "terms.parquet"
@@ -172,15 +171,17 @@ class TestBuildIndexCLI:
         mock_config.return_value.infrastructure.qdrant_collection = "test"
 
         # Setup data mocks
-        mock_snomed.return_value = pd.DataFrame({
-            "concept_id": ["123"],
-            "term": ["test"],
-            "semantic_tag": ["finding"],
-            "source": ["snomed"],
-            "section": [None],
-            "left_ctx": [""],
-            "right_ctx": [""],
-        })
+        mock_snomed.return_value = pd.DataFrame(
+            {
+                "concept_id": ["123"],
+                "term": ["test"],
+                "semantic_tag": ["finding"],
+                "source": ["snomed"],
+                "section": [None],
+                "left_ctx": [""],
+                "right_ctx": [""],
+            }
+        )
         mock_train.return_value = pd.DataFrame()
         mock_athena.return_value = pd.DataFrame()
 
@@ -191,7 +192,8 @@ class TestBuildIndexCLI:
 
         # Import and run with mocked argv
         from snomed_ct_entity_linking.cli.build_index import main
-        with patch.object(sys, 'argv', ['build-index']):
+
+        with patch.object(sys, "argv", ["build-index"]):
             main()
 
         # Verify data loading was called

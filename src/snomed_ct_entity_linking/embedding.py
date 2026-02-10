@@ -18,8 +18,6 @@ The KRISSBERT packing strategy:
 
 from __future__ import annotations
 
-from typing import List, Tuple
-
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -27,7 +25,7 @@ from tqdm import tqdm
 from transformers import AutoModel, AutoTokenizer
 
 from .config import load_config
-from .constants import ENT_START, ENT_END, DEFAULT_MAX_LEN, DEFAULT_BATCH_SIZE
+from .constants import DEFAULT_BATCH_SIZE, DEFAULT_MAX_LEN, ENT_END, ENT_START
 from .utils import get_device
 
 
@@ -37,7 +35,7 @@ def pack_krissbert(
     mention: str,
     right_ctx: str,
     max_len: int = DEFAULT_MAX_LEN,
-) -> Tuple[List[int], List[int]]:
+) -> tuple[list[int], list[int]]:
     """
     Pack input as [CLS] left_ctx <ENT> mention </ENT> right_ctx [SEP].
 
@@ -77,7 +75,7 @@ def pack_krissbert(
     if max_ctx < 0:
         # Mention itself is too long; hard-truncate mention tokens but keep markers
         keep = max_len - 2 - 2  # space for markers + CLS/SEP
-        core = [ent_s] + mention_ids[:max(0, keep)] + [ent_e]
+        core = [ent_s] + mention_ids[: max(0, keep)] + [ent_e]
         max_ctx = 0
 
     # Start with half/half budget
@@ -114,8 +112,9 @@ def pack_krissbert(
         attn += [0] * pad_len
 
     # Sanity check: prevent silent bugs from length mismatches
-    assert len(ids) == max_len and len(attn) == max_len, \
+    assert len(ids) == max_len and len(attn) == max_len, (
         f"Length mismatch: ids={len(ids)}, attn={len(attn)}, expected={max_len}"
+    )
 
     return ids, attn
 
@@ -124,7 +123,7 @@ def pack_krissbert_no_context(
     tokenizer,
     mention: str,
     max_len: int = DEFAULT_MAX_LEN,
-) -> Tuple[List[int], List[int]]:
+) -> tuple[list[int], list[int]]:
     """
     Pack a mention without context (for dictionary-style entries).
 
@@ -145,7 +144,7 @@ def pack_krissbert_no_context(
 def encode_mentions(
     tokenizer,
     model,
-    triples: List[Tuple[str, str, str]],
+    triples: list[tuple[str, str, str]],
     device: str = "auto",
     max_len: int = DEFAULT_MAX_LEN,
     batch_size: int = DEFAULT_BATCH_SIZE,
@@ -186,10 +185,13 @@ def encode_mentions(
         iterator = tqdm(iterator, desc="Encoding (KRISSBERT)")
 
     for i in iterator:
-        batch_triples = triples[i:i + batch_size]
+        batch_triples = triples[i : i + batch_size]
 
-        packed = [pack_krissbert(tokenizer, l, m, r, max_len) for l, m, r in batch_triples]
-        ids_list, attn_list = zip(*packed)
+        packed = [
+            pack_krissbert(tokenizer, left, mention, right, max_len)
+            for left, mention, right in batch_triples
+        ]
+        ids_list, attn_list = zip(*packed, strict=True)
 
         # Convert to tensors
         input_ids = torch.tensor(ids_list, dtype=torch.long, device=device)
@@ -272,14 +274,12 @@ class KrissbertEncoder:
 
         if ent_s_id == self.tokenizer.unk_token_id or ent_e_id == self.tokenizer.unk_token_id:
             # Add special tokens and resize embeddings
-            self.tokenizer.add_special_tokens(
-                {"additional_special_tokens": [ENT_START, ENT_END]}
-            )
+            self.tokenizer.add_special_tokens({"additional_special_tokens": [ENT_START, ENT_END]})
             self.model.resize_token_embeddings(len(self.tokenizer))
 
     def encode(
         self,
-        triples: List[Tuple[str, str, str]],
+        triples: list[tuple[str, str, str]],
         batch_size: int = DEFAULT_BATCH_SIZE,
         show_progress: bool = False,
     ) -> np.ndarray:
@@ -306,7 +306,7 @@ class KrissbertEncoder:
 
     def encode_terms(
         self,
-        terms: List[str],
+        terms: list[str],
         batch_size: int = DEFAULT_BATCH_SIZE,
         show_progress: bool = False,
     ) -> np.ndarray:

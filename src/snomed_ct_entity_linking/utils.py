@@ -1,12 +1,10 @@
 import re
-from typing import List, Tuple, Dict, Set, Optional
 
 import numpy as np
 import torch
 
-from .types import GlinerPrediction
 from .constants import DEFAULT_SECTION_HEADERS
-
+from .types import GlinerPrediction
 
 # =============================================================================
 # Text Normalization (for Aho-Corasick matching)
@@ -15,10 +13,10 @@ from .constants import DEFAULT_SECTION_HEADERS
 
 def normalize_whitespace(text: str) -> str:
     """Normalize all whitespace (newlines, tabs, multiple spaces) to single space."""
-    return re.sub(r'\s+', ' ', text).strip()
+    return re.sub(r"\s+", " ", text).strip()
 
 
-def build_normalization_map(text: str) -> Tuple[str, List[int]]:
+def build_normalization_map(text: str) -> tuple[str, list[int]]:
     """
     Normalize text and build a mapping from normalized positions back to original.
 
@@ -42,9 +40,9 @@ def build_normalization_map(text: str) -> Tuple[str, List[int]]:
     while i < len(text):
         char = text[i]
 
-        if char in ' \t\n\r':
+        if char in " \t\n\r":
             if not prev_was_space:
-                normalized.append(' ')
+                normalized.append(" ")
                 position_map.append(i)
                 prev_was_space = True
         else:
@@ -54,7 +52,7 @@ def build_normalization_map(text: str) -> Tuple[str, List[int]]:
 
         i += 1
 
-    return ''.join(normalized), position_map
+    return "".join(normalized), position_map
 
 
 # =============================================================================
@@ -62,16 +60,18 @@ def build_normalization_map(text: str) -> Tuple[str, List[int]]:
 # =============================================================================
 
 
-def get_device() -> str:                                                                                                                                                                                                                                       
-    if torch.cuda.is_available():                                                                                                                                                                                                                              
-        return "cuda"                                                                                                                                                                                                                                          
-    if torch.backends.mps.is_available():                                                                                                                                                                                                                      
+def get_device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
         return "mps"
     return "cpu"
+
 
 ###################
 #  GLINER UTILS  #
 ###################
+
 
 def clean_mention_whitespace(mention: str) -> str:
     """Use regex + strip to clean up a mention from whitespace"""
@@ -80,7 +80,10 @@ def clean_mention_whitespace(mention: str) -> str:
     mention = whitespace_pattern.sub(" ", mention)
     return mention
 
-def align_offset_with_surface_form(text: str, start: int, end: int, trim_punctuation: bool = True) -> tuple:
+
+def align_offset_with_surface_form(
+    text: str, start: int, end: int, trim_punctuation: bool = True
+) -> tuple:
     """
     - trims leading/trailing whitespace
     - (optionally) trims leading/trailing punctuation
@@ -113,13 +116,16 @@ def align_offset_with_surface_form(text: str, start: int, end: int, trim_punctua
 
     return start, end, text[start:end]
 
-def prune_overlapping_spans(predictions: List[GlinerPrediction]) -> List[GlinerPrediction]:
+
+def prune_overlapping_spans(predictions: list[GlinerPrediction]) -> list[GlinerPrediction]:
     """
     Greedy non-overlap pruning: longest span wins.
     Ties broken by earlier start position.
     """
     # Sort by length (longest first), then start position
-    predictions = sorted(predictions, key=lambda prediction: (-(prediction.end - prediction.start), prediction.start))
+    predictions = sorted(
+        predictions, key=lambda prediction: (-(prediction.end - prediction.start), prediction.start)
+    )
 
     chosen = []
     kept_intervals = []
@@ -136,7 +142,8 @@ def prune_overlapping_spans(predictions: List[GlinerPrediction]) -> List[GlinerP
     chosen.sort(key=lambda prediction: (prediction.start, prediction.end))
     return chosen
 
-def chunk_text(text: str, max_chars: int = 8000, overlap: int = 800) -> List[tuple]:
+
+def chunk_text(text: str, max_chars: int = 8000, overlap: int = 800) -> list[tuple]:
     """
     Returns list of (chunk_start, chunk_end, chunk_text).
     Choose max_chars so GLiNER doesn't truncate internally.
@@ -154,13 +161,13 @@ def chunk_text(text: str, max_chars: int = 8000, overlap: int = 800) -> List[tup
     return chunks
 
 
-def tokenize_with_offsets(text: str) -> Tuple[List[str], List[Tuple[int, int]]]:
+def tokenize_with_offsets(text: str) -> tuple[list[str], list[tuple[int, int]]]:
     """
     Whitespace tokenization preserving exact [start,end) char offsets for each token.
     Handles multiple spaces, tabs, and newlines correctly.
     """
-    tokens: List[str] = []
-    offsets: List[Tuple[int, int]] = []
+    tokens: list[str] = []
+    offsets: list[tuple[int, int]] = []
     position = 0
     text_length = len(text)
 
@@ -180,7 +187,8 @@ def tokenize_with_offsets(text: str) -> Tuple[List[str], List[Tuple[int, int]]]:
 
     return tokens, offsets
 
-def trim_span_whitespace(text: str, start: int, end: int) -> Tuple[int, int]:
+
+def trim_span_whitespace(text: str, start: int, end: int) -> tuple[int, int]:
     """Trim leading/trailing whitespace inside [start,end) span."""
     text_length = len(text)
     start = max(0, min(int(start), text_length))
@@ -195,11 +203,12 @@ def trim_span_whitespace(text: str, start: int, end: int) -> Tuple[int, int]:
 
     return start, end
 
+
 def char_span_to_token_span_overlap(
     char_start: int,
     char_end: int,
-    offsets: List[Tuple[int, int]],
-) -> Tuple[int | None, int | None]:
+    offsets: list[tuple[int, int]],
+) -> tuple[int | None, int | None]:
     """
     Map [char_start,char_end) to token indices [start_token,end_token] (inclusive end)
     by ANY overlap with token spans (robust, but can slightly over-extend).
@@ -215,11 +224,12 @@ def char_span_to_token_span_overlap(
 
     return start_token, end_token
 
+
 def char_span_to_token_span_strict(
     char_start: int,
     char_end: int,
-    offsets: List[Tuple[int, int]],
-) -> Tuple[int | None, int | None]:
+    offsets: list[tuple[int, int]],
+) -> tuple[int | None, int | None]:
     """
     Stricter mapping: start/end by overlap, but require interior tokens to be fully contained.
     This can drop more spans but reduces over-extension.
@@ -235,12 +245,13 @@ def char_span_to_token_span_strict(
 
     return start_token, end_token
 
+
 def chunk_tokens_with_overlap(
-    tokens: List[str],
-    ner_spans: List[List],
+    tokens: list[str],
+    ner_spans: list[list],
     max_tokens: int = 512,
     stride: int = 128,
-) -> List[Dict]:
+) -> list[dict]:
     """
     Split long token sequences into overlapping windows and remap token-level ner spans.
 
@@ -252,7 +263,7 @@ def chunk_tokens_with_overlap(
     Returns list of {"tokenized_text": window_tokens, "ner": window_spans}
     """
     assert 0 <= stride < max_tokens, "stride must be in [0, max_tokens)"
-    chunks: List[Dict] = []
+    chunks: list[dict] = []
 
     token_count = len(tokens)
     step = max_tokens - stride
@@ -262,7 +273,7 @@ def chunk_tokens_with_overlap(
         end = min(start + max_tokens, token_count)
         window_tokens = tokens[start:end]
 
-        window_spans: List[List] = []
+        window_spans: list[list] = []
         for span_start, span_end, label in ner_spans:
             # span completely outside this window
             if span_end < start or span_start >= end:
@@ -290,7 +301,7 @@ def chunk_tokens_with_overlap(
 # =============================================================================
 
 
-def norm_optional(x) -> Optional[str]:
+def norm_optional(x) -> str | None:
     """
     Normalize a value to a string, returning None for empty/null-like values.
 
@@ -319,7 +330,7 @@ def norm_optional(x) -> Optional[str]:
     return s
 
 
-def clean_mention(text: str) -> Optional[str]:
+def clean_mention(text: str) -> str | None:
     """
     Clean and validate a mention text.
 
@@ -346,7 +357,7 @@ def extract_context_window(
     start: int,
     end: int,
     window_words: int = 10,
-) -> Tuple[str, str, str]:
+) -> tuple[str, str, str]:
     """
     Extract context window around a mention span.
 
@@ -386,8 +397,8 @@ def extract_context_window(
 
 def extract_sections(
     text: str,
-    section_headers: List[str] | None = None,
-) -> Dict[str, Tuple[int, int]]:
+    section_headers: list[str] | None = None,
+) -> dict[str, tuple[int, int]]:
     """
     Extract section boundaries from clinical note text.
 
@@ -439,10 +450,10 @@ def extract_sections(
 
 
 def get_section_for_span(
-    sections: Dict[str, Tuple[int, int]],
+    sections: dict[str, tuple[int, int]],
     start: int,
     end: int,
-) -> Optional[str]:
+) -> str | None:
     """
     Return the section name containing a span.
 
@@ -460,4 +471,3 @@ def get_section_for_span(
         if start >= sec_start and end <= sec_end:
             return section_name
     return None
-
