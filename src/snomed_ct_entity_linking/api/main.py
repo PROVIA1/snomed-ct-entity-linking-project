@@ -8,12 +8,14 @@ Or directly:
 """
 
 import os
+import time
 from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 
-from .dependencies import get_pipeline, get_pipeline_status
+from .dependencies import check_pipeline_health, get_pipeline, get_pipeline_status
 from .models import (
     ErrorResponse,
     HealthResponse,
@@ -51,11 +53,20 @@ app = FastAPI(
         "Uses GLiNER for neural NER, Aho-Corasick for dictionary matching, "
         "and KRISSBERT embeddings with Qdrant for entity linking."
     ),
-    version="0.1.0",
+    version="1.0.0",
     lifespan=lifespan,
     responses={
         500: {"model": ErrorResponse, "description": "Internal server error"},
     },
+)
+
+# CORS middleware for frontend access
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Configure appropriately for production
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -69,12 +80,43 @@ async def health() -> HealthResponse:
     """
     Health check endpoint.
 
-    Returns the service status and whether models are loaded.
+    Returns the service status, model loading status, and Qdrant connection status.
     """
-    status = get_pipeline_status()
+    health_status = check_pipeline_health()
+
     return HealthResponse(
-        status="ok" if status.get("loaded") else "degraded",
-        models_loaded=status.get("loaded", False),
+        status="healthy" if health_status["initialized"] else "starting",
+        qdrant_connected=health_status["qdrant_connected"],
+        models_loaded=health_status["gliner_loaded"] and health_status["linker_loaded"],
+        version="1.0.0",
+    )
+
+
+@app.get("/health/ready", response_model=HealthResponse, tags=["Health"])
+async def readiness_check() -> HealthResponse:
+    """
+    Readiness probe for orchestration systems.
+
+    Returns 503 if pipeline is not fully initialized.
+    Use this for Kubernetes readiness probes.
+    """
+    health_status = check_pipeline_health()
+
+    is_ready = (
+        health_status["initialized"]
+        and health_status["qdrant_connected"]
+        and health_status["gliner_loaded"]
+        and health_status["linker_loaded"]
+    )
+
+    if not is_ready:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    return HealthResponse(
+        status="healthy",
+        qdrant_connected=health_status["qdrant_connected"],
+        models_loaded=True,
+        version="1.0.0",
     )
 
 
@@ -96,9 +138,16 @@ async def link(
     Returns:
         Detected spans with ranked SNOMED concept candidates
     """
+    start_time = time.perf_counter()
+
     try:
         spans = pipeline.link(request.note_id, request.text)
-        return LinkResponse(note_id=request.note_id, spans=spans)
+        processing_time = (time.perf_counter() - start_time) * 1000
+        return LinkResponse(
+            note_id=request.note_id,
+            spans=spans,
+            processing_time_ms=round(processing_time, 2),
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -122,12 +171,23 @@ async def link_batch(
     """
     results = []
     for note in request.notes:
+        start_time = time.perf_counter()
         try:
             spans = pipeline.link(note.note_id, note.text)
-            results.append(LinkResponse(note_id=note.note_id, spans=spans))
-        except Exception as e:
+            processing_time = (time.perf_counter() - start_time) * 1000
+            results.append(LinkResponse(
+                note_id=note.note_id,
+                spans=spans,
+                processing_time_ms=round(processing_time, 2),
+            ))
+        except Exception:
             # Include error in response but continue processing
-            results.append(LinkResponse(note_id=note.note_id, spans=[]))
+            processing_time = (time.perf_counter() - start_time) * 1000
+            results.append(LinkResponse(
+                note_id=note.note_id,
+                spans=[],
+                processing_time_ms=round(processing_time, 2),
+            ))
 
     return results
 
@@ -149,9 +209,16 @@ async def link_text(
     Returns:
         Ranked list of SNOMED concept candidates
     """
+    start_time = time.perf_counter()
+
     try:
         candidates = pipeline.link_text(request.text, topk=request.topk)
-        return LinkTextResponse(text=request.text, candidates=candidates)
+        processing_time = (time.perf_counter() - start_time) * 1000
+        return LinkTextResponse(
+            text=request.text,
+            candidates=candidates,
+            processing_time_ms=round(processing_time, 2),
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

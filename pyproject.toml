@@ -40,12 +40,14 @@ allow-direct-references = true
 packages = ["src/snomed_ct_entity_linking"]
 
 [project.scripts]
+# API server
 serve = "snomed_ct_entity_linking.api.main:run"
-extract-terms = "snomed_ct_entity_linking.indexing.extract_terms:main"
-build-index = "snomed_ct_entity_linking.indexing.build_index:main"
-build-graph = "snomed_ct_entity_linking.indexing.build_graph:main"
-generate-predictions = "snomed_ct_entity_linking.indexing.generate_predictions:main"
-generate-blacklist = "snomed_ct_entity_linking.indexing.generate_blacklist:main"
+
+# CLI - Setup tasks
+extract-terms = "snomed_ct_entity_linking.cli.extract_terms:main"
+build-index = "snomed_ct_entity_linking.cli.build_index:main"
+generate-blacklist = "snomed_ct_entity_linking.cli.generate_blacklist:main"
+extract-surface-forms = "snomed_ct_entity_linking.cli.extract_surface_forms:main"
 
 [tool.uv]
 dev-dependencies = [
@@ -83,4 +85,4 @@ known-first-party = ["snomed_ct_entity_linking"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["tests"]
+testpaths = ["src/tests"]

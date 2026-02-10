@@ -71,3 +71,42 @@ def get_pipeline_status() -> dict:
         return {"loaded": False}
     except Exception as e:
         return {"loaded": False, "error": str(e)}
+
+
+def check_pipeline_health() -> dict:
+    """
+    Check health of all pipeline components.
+
+    Returns:
+        Dict with health status of each component:
+        - initialized: Whether pipeline is loaded
+        - qdrant_connected: Whether Qdrant is reachable
+        - gliner_loaded: Whether GLiNER model is loaded
+        - linker_loaded: Whether EntityLinker is loaded
+    """
+    status = {
+        "initialized": False,
+        "qdrant_connected": False,
+        "gliner_loaded": False,
+        "linker_loaded": False,
+    }
+
+    try:
+        # Check if pipeline is cached (initialized)
+        if get_pipeline.cache_info().currsize > 0:
+            pipeline = get_pipeline()
+            status["initialized"] = True
+            status["gliner_loaded"] = pipeline.gliner is not None
+            status["linker_loaded"] = pipeline.linker is not None
+
+            # Check Qdrant connection via linker's client
+            if pipeline.linker is not None and hasattr(pipeline.linker, "client"):
+                try:
+                    pipeline.linker.client.get_collections()
+                    status["qdrant_connected"] = True
+                except Exception:
+                    status["qdrant_connected"] = False
+    except Exception:
+        pass
+
+    return status

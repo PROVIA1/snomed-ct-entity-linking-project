@@ -185,23 +185,27 @@ class EntityLinkingPipeline:
                     "concept_id": c.concept_id,
                     "score": c.score,
                     "matched_term": c.matched_term,
+                    "fsn": f"{c.matched_term} ({c.semantic_tag})" if c.semantic_tag else c.matched_term,
                     "semantic_tag": c.semantic_tag,
                     "source": c.source,
                 }
                 for c in mention.candidates
             ]
 
-            # Find original source from kept spans
+            # Find original source and entity_type from kept spans
             source = ""
+            entity_type = None
             for span in kept:
                 if span["start"] == mention.start and span["end"] == mention.end:
                     source = span.get("source", "")
+                    entity_type = span.get("label")  # GLiNER label is the entity type
                     break
 
             results.append({
                 "start": mention.start,
                 "end": mention.end,
                 "mention": mention.mention,
+                "entity_type": entity_type,
                 "candidates": candidates,
                 "source": source,
             })
@@ -227,6 +231,7 @@ class EntityLinkingPipeline:
                 "concept_id": c.concept_id,
                 "score": c.score,
                 "matched_term": c.matched_term,
+                "fsn": f"{c.matched_term} ({c.semantic_tag})" if c.semantic_tag else c.matched_term,
                 "semantic_tag": c.semantic_tag,
                 "source": c.source,
             }

@@ -58,12 +58,14 @@ def mock_pipeline():
             "start": 22,
             "end": 32,
             "mention": "chest pain",
+            "entity_type": "finding",
             "source": "gliner",
             "candidates": [
                 {
                     "concept_id": "29857009",
                     "score": 0.95,
                     "matched_term": "chest pain",
+                    "fsn": "chest pain (finding)",
                     "semantic_tag": "finding",
                     "source": "snomed",
                 }
@@ -77,6 +79,7 @@ def mock_pipeline():
             "concept_id": "22298006",
             "score": 0.92,
             "matched_term": "myocardial infarction",
+            "fsn": "myocardial infarction (disorder)",
             "semantic_tag": "disorder",
             "source": "snomed",
         }

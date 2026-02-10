@@ -31,6 +31,8 @@ class TestHealthEndpoint:
         data = response.json()
         assert "status" in data
         assert "models_loaded" in data
+        assert "qdrant_connected" in data
+        assert "version" in data
 
 
 class TestLinkEndpoint:
@@ -43,6 +45,8 @@ class TestLinkEndpoint:
         data = response.json()
         assert data["note_id"] == sample_note["note_id"]
         assert "spans" in data
+        assert "processing_time_ms" in data
+        assert data["processing_time_ms"] >= 0
 
     def test_link_returns_spans(self, client, sample_note):
         """Test that link endpoint returns detected spans."""
@@ -64,6 +68,7 @@ class TestLinkEndpoint:
             assert "concept_id" in candidate
             assert "score" in candidate
             assert "matched_term" in candidate
+            assert "fsn" in candidate
 
     def test_link_missing_note_id(self, client):
         """Test link endpoint rejects missing note_id."""
@@ -89,6 +94,8 @@ class TestLinkTextEndpoint:
         data = response.json()
         assert data["text"] == "myocardial infarction"
         assert "candidates" in data
+        assert "processing_time_ms" in data
+        assert data["processing_time_ms"] >= 0
 
     def test_link_text_custom_topk(self, client):
         """Test link-text endpoint with custom topk."""
@@ -109,6 +116,7 @@ class TestLinkTextEndpoint:
         candidate = data["candidates"][0]
         assert "concept_id" in candidate
         assert "score" in candidate
+        assert "fsn" in candidate
 
     def test_link_text_missing_text(self, client):
         """Test link-text endpoint rejects missing text."""
@@ -131,6 +139,8 @@ class TestLinkBatchEndpoint:
         assert len(data) == 2
         assert data[0]["note_id"] == "1"
         assert data[1]["note_id"] == "2"
+        assert "processing_time_ms" in data[0]
+        assert "processing_time_ms" in data[1]
 
     def test_link_batch_empty_list(self, client):
         """Test link-batch with empty notes list."""
