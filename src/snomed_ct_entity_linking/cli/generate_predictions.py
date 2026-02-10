@@ -80,7 +80,9 @@ def main() -> None:
     # Initialize GLiNER
     print("\n2. Loading GLiNER...")
     gliner = Gliner(threshold=args.gliner_threshold)
-    gliner_labels = config.api.gliner_labels if config.api else ["procedure", "finding", "body structure"]
+    gliner_labels = (
+        config.api.gliner_labels if config.api else ["procedure", "finding", "body structure"]
+    )
     print(f"   Labels: {gliner_labels}")
 
     # Initialize Aho-Corasick (optional)
@@ -168,12 +170,14 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=["note_id", "start", "end", "text"])
         writer.writeheader()
         for pred in all_predictions:
-            writer.writerow({
-                "note_id": pred["note_id"],
-                "start": pred["start"],
-                "end": pred["end"],
-                "text": pred["text"],
-            })
+            writer.writerow(
+                {
+                    "note_id": pred["note_id"],
+                    "start": pred["start"],
+                    "end": pred["end"],
+                    "text": pred["text"],
+                }
+            )
 
     print(f"   Saved to: {output_path}")
     print("\n" + "=" * 60)
