@@ -173,10 +173,10 @@ def deduplicate_spans(
     for note_id, note_spans in by_note.items():
         # Sort based on strategy
         if strategy == "longest_wins":
-            # Longest first, then earliest start
+            # Longest first, then earliest start, then earliest end
             sorted_spans = sorted(
                 note_spans,
-                key=lambda s: (-(int(s["end"]) - int(s["start"])), int(s["start"])),
+                key=lambda s: (-(int(s["end"]) - int(s["start"])), int(s["start"]), int(s["end"])),
             )
         else:  # highest_score
             # Highest score first, then longest, then earliest

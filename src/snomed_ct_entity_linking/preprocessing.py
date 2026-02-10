@@ -89,7 +89,7 @@ PUNCT_OR_SPACE_PATTERN = re.compile(r"[\W_]+$")
 UNDERSCORE_PATTERN = re.compile(r"_+$")
 DIGITS_ONLY_PATTERN = re.compile(r"\d+$")
 ALPHA_ONLY_PATTERN = re.compile(r"[a-z]+$")
-LAB_VALUE_PATTERN_1 = re.compile(r"[a-z]{1,10}-\d+\.?\d*$", re.IGNORECASE)
+LAB_VALUE_PATTERN_1 = re.compile(r"[a-z]{2,10}-\d+\.?\d*$", re.IGNORECASE)
 LAB_VALUE_PATTERN_2 = re.compile(r"[a-z]{1,6}-[a-z]{1,6}-\d+\.?\d*$", re.IGNORECASE)
 
 

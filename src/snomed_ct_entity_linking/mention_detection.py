@@ -53,12 +53,23 @@ class Gliner:
                     all_predictions.append(GlinerPrediction(
                         start=start,
                         end=end,
-                        text=clean_mention_whitespace(text[start:end]),
+                        text=text[start:end],  # Raw text, normalize after pruning
                         label=raw["label"],
                         score=raw.get("score", 0.0),
                     ))
 
-        return prune_overlapping_spans(all_predictions)
+        # Prune overlapping spans first, then normalize text
+        pruned = prune_overlapping_spans(all_predictions)
+        return [
+            GlinerPrediction(
+                start=p.start,
+                end=p.end,
+                text=clean_mention_whitespace(p.text),
+                label=p.label,
+                score=p.score,
+            )
+            for p in pruned
+        ]
 
 
 class AhoCorasickSpotter:
@@ -139,7 +150,6 @@ class AhoCorasickSpotter:
 
         for end_idx, form in self.automaton.iter(normalized_lower):
             norm_start = end_idx - len(form) + 1
-            norm_end = end_idx + 1
 
             if norm_start >= len(position_map):
                 continue
