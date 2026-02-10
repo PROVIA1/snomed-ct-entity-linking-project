@@ -96,3 +96,78 @@ class TermStats:
     true_positives: int
     false_positives: int
     precision: float
+
+
+# =============================================================================
+# Stage 2: Entity Linking Types
+# =============================================================================
+
+
+@dataclass
+class LinkingCandidate:
+    """A candidate SNOMED concept for a mention.
+
+    Represents a single candidate concept returned from vector search,
+    with similarity score and metadata about the match.
+
+    Attributes:
+        concept_id: SNOMED CT concept identifier.
+        score: Cosine similarity score from vector search (0.0-1.0).
+        matched_term: The term in the index that matched.
+        semantic_tag: SNOMED semantic tag (e.g., "disorder", "finding").
+        source: Source of the indexed term (e.g., "snomed", "train_prototype").
+    """
+    concept_id: str
+    score: float
+    matched_term: str
+    semantic_tag: Optional[str] = None
+    source: str = "snomed"
+
+
+@dataclass
+class LinkedMention:
+    """A mention linked to SNOMED concepts.
+
+    Represents a detected mention span with its candidate concept mappings.
+
+    Attributes:
+        note_id: Identifier of the source clinical note.
+        start: Start character offset in the note.
+        end: End character offset in the note (exclusive).
+        mention: The mention text.
+        candidates: Ranked list of candidate SNOMED concepts.
+        section: Clinical note section containing the mention (if detected).
+        context_used: Whether surrounding context was used for encoding.
+    """
+    note_id: str
+    start: int
+    end: int
+    mention: str
+    candidates: list[LinkingCandidate] = field(default_factory=list)
+    section: Optional[str] = None
+    context_used: bool = False
+
+
+@dataclass
+class IndexedTerm:
+    """A term prepared for vector indexing.
+
+    Represents a single entry to be encoded and stored in the vector index.
+    Can include surrounding context for training prototypes.
+
+    Attributes:
+        concept_id: SNOMED CT concept identifier.
+        term: The term text to encode.
+        left_ctx: Left context (for KRISSBERT encoding).
+        right_ctx: Right context (for KRISSBERT encoding).
+        semantic_tag: SNOMED semantic tag.
+        source: Source of the term (e.g., "snomed", "train_prototype", "athena_omop").
+        section: Clinical note section (for training prototypes).
+    """
+    concept_id: str
+    term: str
+    left_ctx: str = ""
+    right_ctx: str = ""
+    semantic_tag: Optional[str] = None
+    source: str = "snomed"
+    section: Optional[str] = None

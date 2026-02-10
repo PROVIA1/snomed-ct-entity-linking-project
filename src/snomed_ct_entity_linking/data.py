@@ -735,3 +735,144 @@ def extract_mention_text(text: str, start: int, end: int) -> str | None:
         return None
     return text[start:end]
 
+
+# =============================================================================
+# Stage 2: Extended RF2 Loading for Ontology Context
+# =============================================================================
+
+
+def is_fsn_pattern(term: str) -> bool:
+    """
+    Check if a term looks like a Fully Specified Name (FSN).
+
+    FSNs have a semantic tag in parentheses at the end, e.g.:
+    - "Myocardial infarction (disorder)"
+    - "Heart (body structure)"
+
+    This is used to filter out synonyms that accidentally contain
+    semantic tag-like patterns.
+
+    Args:
+        term: Term string to check
+
+    Returns:
+        True if term matches FSN pattern with known semantic tag
+    """
+    match = re.search(r"\(([^)]+)\)\s*$", term)
+    if match:
+        tag = match.group(1).lower().strip()
+        return tag in DEFAULT_SEMANTIC_TAGS
+    return False
+
+
+def load_snomed_rf2_data(
+    relationship_file: str | Path,
+    description_file: str | Path,
+    text_definition_file: str | Path | None = None,
+) -> tuple[list[dict], dict[str, str], dict[str, str]]:
+    """
+    Load SNOMED RF2 data for generating ontology pseudo-sentences.
+
+    Loads relationships, builds description lookup, and optionally loads
+    text definitions. This provides the data needed to generate rich
+    ontological context for vector indexing.
+
+    Args:
+        relationship_file: Path to sct2_Relationship_*.txt file
+        description_file: Path to sct2_Description_*.txt file
+        text_definition_file: Optional path to sct2_TextDefinition_*.txt file
+
+    Returns:
+        Tuple of (relationships, desc_lookup, text_defs):
+        - relationships: List of dicts with sourceId, destinationId, typeId
+        - desc_lookup: Dict mapping concept_id to preferred term
+        - text_defs: Dict mapping concept_id to text definition (if available)
+
+    Example:
+        >>> rels, descs, defs = load_snomed_rf2_data(rel_path, desc_path, def_path)
+        >>> descs["22298006"]  # Myocardial infarction concept
+        'Myocardial infarction'
+    """
+    from .constants import RELATIONSHIP_TYPES, INFERRED_RELATIONSHIP_TYPE
+
+    relationship_file = Path(relationship_file)
+    description_file = Path(description_file)
+
+    # Load relationships filtered by type
+    relationships = []
+    with open(relationship_file, 'r', encoding='utf-8') as f:
+        reader = csv.DictReader(f, delimiter='\t')
+        for row in reader:
+            if row.get('active') != '1':
+                continue
+            if row.get('characteristicTypeId') != INFERRED_RELATIONSHIP_TYPE:
+                continue
+            type_id = row.get('typeId')
+            if type_id not in RELATIONSHIP_TYPES:
+                continue
+            relationships.append({
+                'sourceId': row['sourceId'],
+                'destinationId': row['destinationId'],
+                'typeId': type_id,
+            })
+
+    # Load descriptions and build lookup (concept_id -> preferred term)
+    desc_lookup: dict[str, str] = {}
+
+    # First pass: get FSNs (strip semantic tag)
+    with open(description_file, 'r', encoding='utf-8') as f:
+        reader = csv.DictReader(f, delimiter='\t')
+        for row in reader:
+            if row.get('active') != '1':
+                continue
+            if row.get('typeId') != FSN_TYPE_ID:
+                continue
+            concept_id = row['conceptId']
+            term = row.get('term', '').strip()
+            if term:
+                # Strip semantic tag from FSN
+                clean_term = strip_semantic_tag(term)
+                if clean_term:
+                    desc_lookup[concept_id] = clean_term
+
+    # Second pass: prefer shorter synonyms if available
+    with open(description_file, 'r', encoding='utf-8') as f:
+        reader = csv.DictReader(f, delimiter='\t')
+        for row in reader:
+            if row.get('active') != '1':
+                continue
+            if row.get('typeId') != SYNONYM_TYPE_ID:
+                continue
+            concept_id = row['conceptId']
+            term = row.get('term', '').strip()
+
+            # Skip FSN-like synonyms and very long terms
+            if is_fsn_pattern(term):
+                continue
+            if len(term) > 100:
+                continue
+            if term:
+                desc_lookup[concept_id] = term
+
+    # Load text definitions (optional)
+    text_defs: dict[str, str] = {}
+    if text_definition_file:
+        text_definition_file = Path(text_definition_file)
+        if text_definition_file.exists():
+            with open(text_definition_file, 'r', encoding='utf-8') as f:
+                reader = csv.DictReader(f, delimiter='\t')
+                for row in reader:
+                    if row.get('active') != '1':
+                        continue
+                    concept_id = row['conceptId']
+                    if concept_id in text_defs:
+                        continue  # Keep first definition
+                    definition = row.get('term', '').strip()
+                    # Truncate very long definitions
+                    if len(definition) > 300:
+                        definition = definition[:297] + "..."
+                    if definition:
+                        text_defs[concept_id] = definition
+
+    return relationships, desc_lookup, text_defs
+

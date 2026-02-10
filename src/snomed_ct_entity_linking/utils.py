@@ -1,9 +1,11 @@
 import re
-from typing import List, Tuple, Dict, Set
+from typing import List, Tuple, Dict, Set, Optional
 
+import numpy as np
 import torch
 
 from .types import GlinerPrediction
+from .constants import DEFAULT_SECTION_HEADERS
 
 
 # =============================================================================
@@ -282,4 +284,180 @@ def chunk_tokens_with_overlap(
 
     return chunks
 
+
+# =============================================================================
+# Stage 2: Context and Section Utilities
+# =============================================================================
+
+
+def norm_optional(x) -> Optional[str]:
+    """
+    Normalize a value to a string, returning None for empty/null-like values.
+
+    Handles various "null-like" values from pandas DataFrames and SNOMED data:
+    - None
+    - NaN (float)
+    - Empty strings
+    - String representations of null ("nan", "none", "null")
+
+    Args:
+        x: Any value to normalize
+
+    Returns:
+        Stripped string, or None if the value is null-like
+    """
+    if x is None:
+        return None
+    try:
+        if isinstance(x, float) and np.isnan(x):
+            return None
+    except (TypeError, ValueError):
+        pass
+    s = str(x).strip()
+    if s == "" or s.lower() in {"nan", "none", "null"}:
+        return None
+    return s
+
+
+def clean_mention(text: str) -> Optional[str]:
+    """
+    Clean and validate a mention text.
+
+    Normalizes whitespace and filters by length (2-200 characters).
+    Returns None for invalid mentions.
+
+    Args:
+        text: Raw mention text
+
+    Returns:
+        Cleaned mention, or None if invalid
+    """
+    if text is None:
+        return None
+    s = str(text)
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s or len(s) < 2 or len(s) > 200:
+        return None
+    return s
+
+
+def extract_context_window(
+    text: str,
+    start: int,
+    end: int,
+    window_words: int = 10,
+) -> Tuple[str, str, str]:
+    """
+    Extract context window around a mention span.
+
+    Splits text into left context, mention, and right context based on
+    word boundaries. Used for KRISSBERT encoding with surrounding context.
+
+    Args:
+        text: Full text containing the mention
+        start: Start character offset of mention
+        end: End character offset of mention
+        window_words: Number of words to include on each side
+
+    Returns:
+        Tuple of (left_context, mention, right_context)
+        Returns ("", "", "") if bounds are invalid
+
+    Example:
+        >>> text = "The patient has chest pain and shortness of breath."
+        >>> extract_context_window(text, 16, 26, window_words=3)
+        ('patient has', 'chest pain', 'and shortness of')
+    """
+    if not text or start < 0 or end > len(text):
+        return "", "", ""
+
+    mention = text[start:end]
+
+    left_text = text[:start]
+    left_words = left_text.split()
+    left_context = " ".join(left_words[-window_words:]) if left_words else ""
+
+    right_text = text[end:]
+    right_words = right_text.split()
+    right_context = " ".join(right_words[:window_words]) if right_words else ""
+
+    return left_context, mention, right_context
+
+
+def extract_sections(
+    text: str,
+    section_headers: List[str] | None = None,
+) -> Dict[str, Tuple[int, int]]:
+    """
+    Extract section boundaries from clinical note text.
+
+    Finds all occurrences of section headers and computes the span
+    (start, end) for each section. Each section extends from its header
+    to the start of the next header (or end of text).
+
+    Args:
+        text: Full clinical note text
+        section_headers: List of section header strings to find.
+            Defaults to DEFAULT_SECTION_HEADERS if None.
+
+    Returns:
+        Dict mapping section name to (start, end) tuple.
+        Section names are normalized to match the canonical header.
+
+    Example:
+        >>> text = "Chief Complaint: chest pain\\nHistory of Present Illness: ..."
+        >>> sections = extract_sections(text)
+        >>> sections["Chief Complaint:"]
+        (0, 27)
+    """
+    if not text:
+        return {}
+
+    if section_headers is None:
+        section_headers = DEFAULT_SECTION_HEADERS
+
+    escaped_headings = [re.escape(h) for h in section_headers]
+    pattern = r"(" + "|".join(escaped_headings) + r")"
+
+    sections = {}
+    matches = list(re.finditer(pattern, text, re.IGNORECASE))
+
+    for i, match in enumerate(matches):
+        section_name = match.group(1)
+        start = match.start()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+
+        # Normalize section name to canonical form
+        for heading in section_headers:
+            if heading.lower() == section_name.lower():
+                section_name = heading
+                break
+
+        sections[section_name] = (start, end)
+
+    return sections
+
+
+def get_section_for_span(
+    sections: Dict[str, Tuple[int, int]],
+    start: int,
+    end: int,
+) -> Optional[str]:
+    """
+    Return the section name containing a span.
+
+    Checks if the span [start, end) is fully contained within any section.
+
+    Args:
+        sections: Section boundaries from extract_sections()
+        start: Start character offset of span
+        end: End character offset of span
+
+    Returns:
+        Section name if span is contained in a section, None otherwise
+    """
+    for section_name, (sec_start, sec_end) in sections.items():
+        if start >= sec_start and end <= sec_end:
+            return section_name
+    return None
 

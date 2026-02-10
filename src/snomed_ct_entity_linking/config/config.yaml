@@ -6,6 +6,8 @@ data:
   snomed:
     concept_file: "data/rf2/Snapshot/Terminology/sct2_Concept_Snapshot_INT_20251201.txt"
     description_file: "data/rf2/Snapshot/Terminology/sct2_Description_Snapshot-en_INT_20251201.txt"
+    relationship_file: "data/rf2/Snapshot/Terminology/sct2_Relationship_Snapshot_INT_20251201.txt"
+    text_definition_file: "data/rf2/Snapshot/Terminology/sct2_TextDefinition_Snapshot-en_INT_20251201.txt"
 
   # PhysioNet Challenge Dataset (REQUIRED) - raw source files
   physionet:

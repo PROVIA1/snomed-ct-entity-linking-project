@@ -27,6 +27,8 @@ class AthenaConfig:
 class SnomedConfig:
     concept_file: str
     description_file: str
+    relationship_file: Optional[str] = None
+    text_definition_file: Optional[str] = None
 
 
 @dataclass
