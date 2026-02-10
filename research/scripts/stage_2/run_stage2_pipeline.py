@@ -462,14 +462,7 @@ def main():
     # Set default output path based on input filename and linker model
     if args.output is None:
         input_stem = args.input.stem
-        # Extract NER model from input filename (e.g., merged_dict_gatortron -> gatortron)
-        if input_stem.startswith("merged_dict_"):
-            ner_model = input_stem.replace("merged_dict_", "")
-        elif "_test_predictions" in input_stem:
-            ner_model = input_stem.replace("_test_predictions", "")
-        else:
-            ner_model = input_stem
-        args.output = STAGE2_OUTPUT_DIR / f"{ner_model}_{linker_model}_linked.csv"
+        args.output = STAGE2_OUTPUT_DIR / f"{input_stem}_{linker_model}_linked.csv"
 
     print("\n" + "#"*70)
     print("# STAGE 2: SNOMED ENTITY LINKING PIPELINE")

@@ -30,4 +30,4 @@ models:
 
 infrastructure:
   qdrant_url: "http://localhost:6333"
-  qdrant_collection: "snomed_krissbert_v2"
+  qdrant_collection: "snomed_krissbert"

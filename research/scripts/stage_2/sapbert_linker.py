@@ -327,7 +327,7 @@ def main():
     ap.add_argument("--collection", default=os.environ.get("QDRANT_COLLECTION", "snomed_terms_sapbert_meanpool"))
 
     ap.add_argument("--sapbert-model", default=os.environ.get("SAPBERT_MODEL", "cambridgeltl/SapBERT-from-PubMedBERT-fulltext"))
-    ap.add_argument("--max-len", type=int, default=int(os.environ.get("MAX_LEN", "64")))
+    ap.add_argument("--max-len", type=int, default=int(os.environ.get("MAX_LEN", "128")))
     ap.add_argument("--topn-terms", type=int, default=int(os.environ.get("TOPN_TERMS", "200")))
     ap.add_argument("--topk-concepts", type=int, default=int(os.environ.get("TOPK_CONCEPTS", "20")))
     ap.add_argument("--embed-batch", type=int, default=int(os.environ.get("EMBED_BATCH", "256")))
