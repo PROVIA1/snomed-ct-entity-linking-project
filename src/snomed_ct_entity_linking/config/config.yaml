@@ -35,3 +35,19 @@ models:
 infrastructure:
   qdrant_url: "http://localhost:6333"
   qdrant_collection: "snomed_krissbert_v2"
+
+# API configuration
+api:
+  # GLiNER detection settings
+  gliner_threshold: 0.5
+  gliner_labels:
+    - "procedure"
+    - "finding"
+    - "body structure"
+
+  # Entity linking settings
+  topk: 10
+
+  # Optional: paths for Aho-Corasick and blacklist (can also use env vars)
+  surface_forms: null  # e.g., "data/surface_forms.json"
+  blacklist: null      # e.g., "data/blacklist.json"

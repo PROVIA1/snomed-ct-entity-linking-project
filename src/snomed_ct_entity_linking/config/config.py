@@ -53,10 +53,20 @@ class InfrastructureConfig:
 
 
 @dataclass
+class ApiConfig:
+    gliner_threshold: float = 0.5
+    gliner_labels: list[str] | None = None
+    topk: int = 10
+    surface_forms: Optional[str] = None
+    blacklist: Optional[str] = None
+
+
+@dataclass
 class Config:
     data: DataConfig
     models: ModelsConfig
     infrastructure: InfrastructureConfig
+    api: Optional[ApiConfig] = None
 
     @classmethod
     def from_yaml(cls, path: Optional[Path] = None) -> "Config":
@@ -65,6 +75,18 @@ class Config:
 
         with open(config_path) as f:
             raw = yaml.safe_load(f)
+
+        # Parse optional API config
+        api_config = None
+        if "api" in raw and raw["api"]:
+            api_raw = raw["api"]
+            api_config = ApiConfig(
+                gliner_threshold=api_raw.get("gliner_threshold", 0.5),
+                gliner_labels=api_raw.get("gliner_labels"),
+                topk=api_raw.get("topk", 10),
+                surface_forms=api_raw.get("surface_forms"),
+                blacklist=api_raw.get("blacklist"),
+            )
 
         return cls(
             data=DataConfig(
@@ -79,6 +101,7 @@ class Config:
                 gliner_local=raw["models"].get("gliner_local"),
             ),
             infrastructure=InfrastructureConfig(**raw["infrastructure"]),
+            api=api_config,
         )
 
 

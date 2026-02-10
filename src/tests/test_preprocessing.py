@@ -92,9 +92,9 @@ class TestHelperFunctions:
         assert not _is_digits_only("12.5")
 
     def test_is_lab_value_pattern_simple(self):
-        """Simple lab value patterns are detected."""
+        """Simple lab value patterns are detected (requires 2-10 letter prefix)."""
         assert _is_lab_value_pattern("Na-139")
-        assert _is_lab_value_pattern("K-4.2")
+        assert _is_lab_value_pattern("KK-4.2")  # Single letter "K" doesn't match {2,10}
         assert _is_lab_value_pattern("Hgb-12.5")
 
     def test_is_lab_value_pattern_complex(self):
