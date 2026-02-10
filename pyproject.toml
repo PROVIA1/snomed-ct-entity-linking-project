@@ -46,8 +46,9 @@ serve = "snomed_ct_entity_linking.api.main:run"
 # CLI - Setup tasks
 extract-terms = "snomed_ct_entity_linking.cli.extract_terms:main"
 build-index = "snomed_ct_entity_linking.cli.build_index:main"
-generate-blacklist = "snomed_ct_entity_linking.cli.generate_blacklist:main"
 extract-surface-forms = "snomed_ct_entity_linking.cli.extract_surface_forms:main"
+generate-predictions = "snomed_ct_entity_linking.cli.generate_predictions:main"
+generate-blacklist = "snomed_ct_entity_linking.cli.generate_blacklist:main"
 
 [tool.uv]
 dev-dependencies = [

@@ -39,6 +39,11 @@ def main() -> None:
         default=256,
         help="Batch size for encoding (default: 256)",
     )
+    parser.add_argument(
+        "--skip-ontology",
+        action="store_true",
+        help="Skip ontology pseudo-sentences (fastest for testing, ~5x fewer entries)",
+    )
     args = parser.parse_args()
 
     config = load_config()
@@ -84,8 +89,11 @@ def main() -> None:
         athena_df = None
 
     # 4. Generate ontology pseudo-sentences
-    print("\n4. Generating ontology pseudo-sentences...")
-    if config.data.snomed.relationship_file:
+    if args.skip_ontology:
+        print("\n4. Skipping ontology pseudo-sentences (--skip-ontology)")
+        ontology_df = None
+    elif config.data.snomed.relationship_file:
+        print("\n4. Generating ontology pseudo-sentences...")
         relationships, desc_lookup, text_defs = load_snomed_rf2_data(
             config.data.snomed.relationship_file,
             config.data.snomed.description_file,

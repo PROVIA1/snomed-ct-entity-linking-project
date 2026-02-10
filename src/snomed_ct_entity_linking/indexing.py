@@ -55,7 +55,8 @@ def load_snomed_terms_for_indexing(
         DataFrame with columns: concept_id, term, semantic_tag, source,
         section, left_ctx, right_ctx
     """
-    df = load_terms_from_parquet(terms_parquet)
+    terms_list = load_terms_from_parquet(terms_parquet)
+    df = pd.DataFrame(terms_list)
 
     df["concept_id"] = df["concept_id"].apply(norm_optional)
     df["term"] = df["term"].apply(norm_optional)

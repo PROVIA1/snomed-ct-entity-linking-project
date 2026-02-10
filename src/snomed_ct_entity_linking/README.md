@@ -24,34 +24,178 @@ pip install -e .
 
 ---
 
-## Quick Start
+## Data Requirements
 
-### 1. Start Qdrant
+### User-Provided Data (Required)
+
+You must provide the following raw data files:
+
+| Data Source | Files | Description |
+|-------------|-------|-------------|
+| **SNOMED CT RF2** | `sct2_Concept_Snapshot_*.txt`<br>`sct2_Description_Snapshot_*.txt`<br>`sct2_Relationship_Snapshot_*.txt`<br>`sct2_TextDefinition_Snapshot_*.txt` | SNOMED CT International Release (RF2 format) |
+| **PhysioNet** | `mimic-iv_notes_training_set.csv`<br>`train_annotations.csv` | Clinical notes with entity annotations |
+
+### User-Provided Data (Optional)
+
+| Data Source | Files | Description |
+|-------------|-------|-------------|
+| **Athena/OMOP** | `CONCEPT.csv`<br>`CONCEPT_RELATIONSHIP.csv` | Cross-vocabulary synonyms (ICD, RxNorm, etc.) |
+
+### Library-Generated Artifacts
+
+These files are created by the CLI commands:
+
+| Artifact | Created By | Description |
+|----------|------------|-------------|
+| `terms.parquet` | `extract-terms` | SNOMED terms extracted from RF2 |
+| `surface_forms.json` | `extract-surface-forms` | Surface forms for Aho-Corasick |
+| Qdrant collection | `build-index` | KRISSBERT vector index |
+| `train_predictions.csv` | `generate-predictions` | Predictions on training data |
+| `blacklist.json` | `generate-blacklist` | Low-precision terms to filter |
+
+---
+
+## Setup Pipeline (Complete Walkthrough)
+
+### Step 1: Configure Paths
+
+Edit `src/snomed_ct_entity_linking/config/config.yaml` with your data paths:
+
+```yaml
+data:
+  snomed:
+    concept_file: "data/rf2/Snapshot/Terminology/sct2_Concept_Snapshot_INT_20251201.txt"
+    description_file: "data/rf2/Snapshot/Terminology/sct2_Description_Snapshot-en_INT_20251201.txt"
+    relationship_file: "data/rf2/Snapshot/Terminology/sct2_Relationship_Snapshot_INT_20251201.txt"
+    text_definition_file: "data/rf2/Snapshot/Terminology/sct2_TextDefinition_Snapshot-en_INT_20251201.txt"
+
+  physionet:
+    train_notes: "data/mimic-iv_notes_training_set.csv"
+    train_annotations: "data/train_annotations.csv"
+
+  # Optional: Athena vocabulary for cross-vocabulary synonyms
+  athena:
+    concept_file: "data/athena/CONCEPT.csv"           # Set to null if not available
+    relationship_file: "data/athena/CONCEPT_RELATIONSHIP.csv"
+
+  terms_parquet: "data/terms.parquet"
+
+models:
+  gliner: "snomedproject/snomed-gliner"               # Or local path: "models/gliner"
+  krissbert: "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"  # Or local path: "models/krissbert"
+
+infrastructure:
+  qdrant_url: "http://localhost:6333"
+  qdrant_collection: "snomed_krissbert_v2"
+```
+
+### Step 2: Start Qdrant
 
 ```bash
-# Start Qdrant vector database (required for entity linking)
 docker run -p 6333:6333 -p 6334:6334 \
   -v $(pwd)/qdrant_storage:/qdrant/storage \
   qdrant/qdrant
 ```
 
-### 2. Build the Vector Index
+### Step 3: Extract SNOMED Terms
+
+Creates `terms.parquet` from RF2 files:
 
 ```bash
-# Extract SNOMED terms (if not already done)
 uv run extract-terms
+```
 
-# Build KRISSBERT vector index in Qdrant
+**Input:** RF2 concept + description files
+**Output:** `data/terms.parquet`
+
+### Step 4: Extract Surface Forms
+
+Creates `surface_forms.json` for Aho-Corasick dictionary matching:
+
+```bash
+uv run extract-surface-forms --output data/surface_forms.json
+```
+
+**Input:** PhysioNet notes + annotations
+**Output:** `data/surface_forms.json`
+
+### Step 5: Build Vector Index
+
+Builds the KRISSBERT vector index in Qdrant:
+
+```bash
 uv run build-index --recreate
 ```
 
-### 3. Start the API Server
+For faster testing (skips ontology pseudo-sentences, ~5x fewer entries):
+
+```bash
+uv run build-index --recreate --skip-ontology
+```
+
+**Input:**
+- `terms.parquet` (from Step 3)
+- PhysioNet notes + annotations (training prototypes)
+- RF2 relationship files (ontology pseudo-sentences)
+- Athena files (optional, skipped if not available)
+
+**Output:** Qdrant collection with KRISSBERT vectors
+
+### Step 6: Generate Predictions on Training Data
+
+Run the mention detection pipeline on training notes:
+
+```bash
+uv run generate-predictions \
+  --output data/train_predictions.csv \
+  --surface-forms data/surface_forms.json \
+  --split train
+```
+
+**Input:** Training notes + surface forms
+**Output:** `data/train_predictions.csv`
+
+### Step 7: Generate Blacklist
+
+Compare predictions against gold annotations to identify low-precision terms:
+
+```bash
+uv run generate-blacklist \
+  --predictions data/train_predictions.csv \
+  --output data/blacklist.json \
+  --precision-threshold 0.5 \
+  --min-occurrences 5
+```
+
+**Input:**
+- Predictions CSV (columns: `note_id`, `start`, `end`, `text`)
+- Gold annotations (from config: `physionet.train_annotations`)
+
+**Output:** `data/blacklist.json`
+
+### Step 8: Configure API with All Artifacts
+
+Update `config.yaml` with generated artifacts:
+
+```yaml
+api:
+  surface_forms: "data/surface_forms.json"
+  blacklist: "data/blacklist.json"
+```
+
+### Step 9: Start API Server
 
 ```bash
 uv run serve
 ```
 
-### 4. Test the API
+Or use environment variables:
+
+```bash
+SURFACE_FORMS_PATH=data/surface_forms.json BLACKLIST_PATH=data/blacklist.json uv run serve
+```
+
+### Step 10: Test the API
 
 ```bash
 # Health check
@@ -62,47 +206,132 @@ curl -X POST http://localhost:8000/link-text \
   -H "Content-Type: application/json" \
   -d '{"text": "myocardial infarction", "topk": 5}' | jq
 
-# Link a clinical note
+# Link a clinical note (full pipeline)
 curl -X POST http://localhost:8000/link \
   -H "Content-Type: application/json" \
   -d '{
     "note_id": "test-001",
-    "text": "Patient presents with chest pain and shortness of breath. History of myocardial infarction."
+    "text": "Patient presents with chest pain and shortness of breath."
   }' | jq
 ```
 
 ---
 
-## CLI Commands
+## CLI Commands Reference
 
-| Command | Description |
-|---------|-------------|
-| `uv run serve` | Start the REST API server |
-| `uv run extract-terms` | Extract SNOMED terms from RF2 files to parquet |
-| `uv run build-index` | Build KRISSBERT vector index in Qdrant |
-| `uv run extract-surface-forms` | Extract surface forms for Aho-Corasick |
-| `uv run generate-blacklist` | Generate blacklist from predictions |
+### `extract-terms`
 
-### Command Details
+Extracts SNOMED terms from RF2 files.
 
 ```bash
-# Extract SNOMED terms from RF2 files
 uv run extract-terms
+```
 
-# Build vector index (--recreate deletes existing collection first)
-uv run build-index --recreate
-uv run build-index --batch-size 512
+**Requires:** RF2 concept + description files configured in `config.yaml`
+**Creates:** `data/terms.parquet`
 
-# Extract surface forms for dictionary matching
-uv run extract-surface-forms --output data/surface_forms.json
+### `extract-surface-forms`
 
-# Generate blacklist from prediction errors
+Extracts surface forms from training annotations for Aho-Corasick matching.
+
+```bash
+uv run extract-surface-forms --output data/surface_forms.json --min-length 2
+```
+
+| Argument | Default | Description |
+|----------|---------|-------------|
+| `--output` | `data/surface_forms.json` | Output path |
+| `--min-length` | `2` | Minimum surface form length |
+
+**Requires:** PhysioNet notes + annotations
+**Creates:** `surface_forms.json`
+
+### `build-index`
+
+Builds the KRISSBERT vector index in Qdrant.
+
+```bash
+uv run build-index --recreate --batch-size 256
+```
+
+| Argument | Default | Description |
+|----------|---------|-------------|
+| `--recreate` | `false` | Delete and recreate the collection |
+| `--batch-size` | `256` | Batch size for encoding |
+| `--skip-ontology` | `false` | Skip ontology pseudo-sentences (~5x fewer entries, faster for testing) |
+
+**Requires:**
+- `terms.parquet` (run `extract-terms` first)
+- PhysioNet notes + annotations
+- Qdrant running
+- RF2 relationship files (for ontology pseudo-sentences, unless `--skip-ontology`)
+
+**Creates:** Qdrant collection with vectors
+
+### `generate-predictions`
+
+Runs mention detection pipeline on training/test notes and saves predictions to CSV.
+
+```bash
+uv run generate-predictions \
+  --output data/train_predictions.csv \
+  --surface-forms data/surface_forms.json \
+  --split train
+```
+
+| Argument | Default | Description |
+|----------|---------|-------------|
+| `--output` | Required | Output path for predictions CSV |
+| `--split` | `train` | Data split: `train` or `test` |
+| `--surface-forms` | None | Path to surface_forms.json for Aho-Corasick |
+| `--gliner-threshold` | `0.5` | GLiNER confidence threshold |
+| `--batch-size` | `1` | Notes to process at a time |
+
+**Requires:**
+- PhysioNet notes (train or test split)
+- GLiNER model
+- Surface forms JSON (optional but recommended)
+
+**Creates:** Predictions CSV with columns: `note_id`, `start`, `end`, `text`
+
+### `generate-blacklist`
+
+Generates a blacklist of low-precision terms from predictions vs gold.
+
+```bash
 uv run generate-blacklist \
   --predictions predictions.csv \
-  --gold gold_annotations.csv \
   --output data/blacklist.json \
   --precision-threshold 0.5 \
   --min-occurrences 5
+```
+
+| Argument | Default | Description |
+|----------|---------|-------------|
+| `--predictions` | Required | Path to predictions CSV |
+| `--output` | `data/blacklist.json` | Output path |
+| `--precision-threshold` | `0.5` | Minimum precision |
+| `--min-occurrences` | `5` | Minimum term occurrences |
+| `--iou-threshold` | `0.5` | Span matching IoU |
+
+**Requires:**
+- Predictions CSV with columns: `note_id, start, end, text`
+- Gold annotations (from config)
+
+**Creates:** `blacklist.json`
+
+### `serve`
+
+Starts the REST API server.
+
+```bash
+uv run serve
+```
+
+Or with custom settings:
+
+```bash
+HOST=0.0.0.0 PORT=8080 uv run serve
 ```
 
 ---
@@ -123,7 +352,7 @@ uv run generate-blacklist \
 # Health check
 curl http://localhost:8000/health
 
-# Link single term (dictionary-style lookup)
+# Link single term (no context, dictionary-style lookup)
 curl -X POST http://localhost:8000/link-text \
   -H "Content-Type: application/json" \
   -d '{"text": "chest pain", "topk": 10}'
@@ -166,23 +395,6 @@ for c in candidates:
 
 # Link with type filtering
 candidates = linker.link_text_filtered("appendectomy", "procedure", topk=5)
-
-# Link mentions in a clinical note (with context)
-import pandas as pd
-
-mentions = pd.DataFrame({
-    "note_id": ["1", "1"],
-    "start": [22, 45],
-    "end": [32, 64],
-})
-notes = pd.DataFrame({
-    "note_id": ["1"],
-    "text": ["Patient presents with chest pain and shortness of breath."],
-})
-
-results = linker.link(mentions, notes, topk=10)
-for r in results:
-    print(f"{r.mention}: {r.candidates[0].concept_id if r.candidates else 'No match'}")
 ```
 
 ### Mention Detection with GLiNER
@@ -213,10 +425,6 @@ spotter.build()
 
 # Find mentions
 matches = spotter.spot("Patient has chest pain.", note_id="note-001")
-# [{"note_id": "note-001", "start": 12, "end": 22, "text": "chest pain"}]
-
-# Or build from training annotations
-spotter = AhoCorasickSpotter.from_annotations(notes, annotations, min_length=2)
 ```
 
 ### Span Filtering
@@ -226,12 +434,8 @@ from snomed_ct_entity_linking import SpanFilter, SpanFilterConfig
 
 config = SpanFilterConfig(
     filter_stopwords=True,
-    filter_anonymous=True,       # "___" patterns
-    filter_punctuation=True,
-    filter_digits_only=True,
-    filter_lab_values=True,      # "Na-139" patterns
-    filter_headers=True,         # Section headers
-    filter_excluded_sections=True,
+    filter_lab_values=True,
+    filter_headers=True,
     blacklist={"noisy", "term"},
 )
 
@@ -244,142 +448,21 @@ kept, dropped = filter.filter(spans, notes_map)
 ```python
 from snomed_ct_entity_linking import merge_predictions, deduplicate_spans
 
-# Merge from multiple detectors
-gliner_preds = [{"note_id": "1", "start": 0, "end": 10, "text": "chest pain"}]
-aho_preds = [{"note_id": "1", "start": 5, "end": 15, "text": "pain and fever"}]
-
 merged = merge_predictions(
     [gliner_preds, aho_preds],
     ["gliner", "aho"],
 )
 
-# Deduplicate overlapping spans (longest wins)
 kept, removed_count = deduplicate_spans(merged, strategy="longest_wins")
-```
-
-### KRISSBERT Encoding
-
-```python
-from snomed_ct_entity_linking import KrissbertEncoder
-
-encoder = KrissbertEncoder()
-
-# Encode with context: (left, mention, right) triples
-triples = [("patient has", "chest pain", "and fever")]
-vectors = encoder.encode(triples, batch_size=256)
-
-# Encode terms without context
-vectors = encoder.encode_terms(["myocardial infarction", "chest pain"])
-
-print(f"Embedding dimension: {encoder.hidden_size}")  # 768
-```
-
-### Building the Index
-
-```python
-from snomed_ct_entity_linking import (
-    KrissbertEncoder,
-    SnomedIndexBuilder,
-    load_snomed_terms_for_indexing,
-    load_train_mentions_with_context,
-)
-from snomed_ct_entity_linking.vector_store import connect_qdrant
-
-# Load data
-terms_df = load_snomed_terms_for_indexing("data/terms.parquet")
-train_df = load_train_mentions_with_context(
-    "data/train_notes.csv",
-    "data/train_annotations.csv",
-)
-
-# Build index
-encoder = KrissbertEncoder()
-client = connect_qdrant()
-
-builder = SnomedIndexBuilder(encoder, client, "snomed_krissbert")
-count = builder.build(
-    terms_df,
-    train_df=train_df,
-    batch_size=256,
-    recreate_collection=True,
-)
-print(f"Indexed {count:,} vectors")
-```
-
-### Blacklist Management
-
-```python
-from snomed_ct_entity_linking import (
-    generate_blacklist,
-    save_blacklist,
-    load_blacklist,
-    filter_by_blacklist,
-)
-
-# Generate blacklist from predictions vs gold
-blacklist = generate_blacklist(
-    predictions,
-    gold_annotations,
-    precision_threshold=0.5,
-    min_occurrences=5,
-)
-
-# Save/load
-save_blacklist(blacklist, "data/blacklist.json")
-blacklist = load_blacklist("data/blacklist.json")
-
-# Filter predictions
-kept, removed = filter_by_blacklist(predictions, blacklist)
 ```
 
 ---
 
-## Configuration
-
-Configuration is loaded from `config/config.yaml`:
-
-```python
-from snomed_ct_entity_linking import load_config
-
-config = load_config()
-
-# Access settings
-print(config.models.krissbert)
-print(config.infrastructure.qdrant_url)
-print(config.api.gliner_threshold)
-```
-
-### Config File Structure
-
-```yaml
-data:
-  snomed:
-    concept_file: "data/rf2/Snapshot/Terminology/sct2_Concept_Snapshot_INT_20251201.txt"
-    description_file: "data/rf2/Snapshot/Terminology/sct2_Description_Snapshot-en_INT_20251201.txt"
-  physionet:
-    train_notes: "data/mimic-iv_notes_training_set.csv"
-    train_annotations: "data/train_annotations.csv"
-  terms_parquet: "data/terms.parquet"
-
-models:
-  gliner: "snomedproject/snomed-gliner"
-  krissbert: "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
-
-infrastructure:
-  qdrant_url: "http://localhost:6333"
-  qdrant_collection: "snomed_krissbert_v2"
-
-api:
-  gliner_threshold: 0.5
-  gliner_labels: ["procedure", "finding", "body structure"]
-  topk: 10
-```
-
-### Environment Variables
+## Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CONFIG_PATH` | Built-in config | Path to config.yaml |
+| `CONFIG_PATH` | Built-in | Path to config.yaml |
 | `SURFACE_FORMS_PATH` | - | Surface forms JSON for Aho-Corasick |
 | `BLACKLIST_PATH` | - | Blacklist JSON for filtering |
 | `GLINER_THRESHOLD` | `0.5` | GLiNER confidence threshold |
@@ -398,13 +481,8 @@ uv run pytest src/tests/ -v
 # Run with coverage
 uv run pytest src/tests/ --cov=snomed_ct_entity_linking
 
-# Run specific test file
-uv run pytest src/tests/test_mention_detection.py -v
-
-# Lint check
+# Lint and format
 uv run ruff check src/
-
-# Format code
 uv run ruff format src/
 ```
 
@@ -420,10 +498,11 @@ snomed_ct_entity_linking/
 │   ├── pipeline.py        # EntityLinkingPipeline orchestrator
 │   └── dependencies.py    # Dependency injection
 ├── cli/                    # CLI entry points
-│   ├── extract_terms.py
-│   ├── build_index.py
-│   ├── generate_blacklist.py
-│   └── extract_surface_forms.py
+│   ├── extract_terms.py   # RF2 → terms.parquet
+│   ├── extract_surface_forms.py  # Annotations → surface_forms.json
+│   ├── build_index.py     # Build Qdrant index
+│   ├── generate_predictions.py  # Notes → predictions.csv
+│   └── generate_blacklist.py    # Predictions → blacklist.json
 ├── config/                 # Configuration
 │   ├── config.py          # Config dataclasses
 │   └── config.yaml        # Default settings
@@ -439,19 +518,4 @@ snomed_ct_entity_linking/
 ├── types.py                # Dataclass definitions
 ├── constants.py            # Constants
 └── utils.py                # Helper functions
-```
-
----
-
-## Types
-
-Key dataclasses defined in `types.py`:
-
-```python
-from snomed_ct_entity_linking.types import (
-    GlinerPrediction,      # GLiNER output
-    LinkingCandidate,      # SNOMED candidate with score
-    LinkedMention,         # Mention with candidates
-    IndexedTerm,           # Term for vector indexing
-)
 ```
