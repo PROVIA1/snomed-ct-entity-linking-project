@@ -30,6 +30,9 @@ export interface Annotation {
 // Special value for marking a mention as not linked to any SNOMED concept
 export const NOT_LINKED = '__NOT_LINKED__';
 
+// Special value for marking that the correct concept is not in the candidate list
+export const NONE_MATCH = '__NONE_MATCH__';
+
 // ============================================================================
 // AMBIGUITY SCORE CALCULATION
 // ============================================================================
@@ -262,6 +265,11 @@ export interface LLMExplanation {
     conceptId: string;
     reason: string;
   }>;
+}
+
+// Analysis result (LLMExplanation with optional error)
+export interface AnalysisResult extends LLMExplanation {
+  error?: string;
 }
 
 // Export types

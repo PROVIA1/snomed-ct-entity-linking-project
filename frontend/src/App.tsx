@@ -10,7 +10,7 @@ import { ChatPanel } from './components/ChatPanel';
 import { AISettingsModal } from './components/AISettingsModal';
 import { AIProvider, useAI } from './contexts/AIContext';
 import { exportAnnotations, downloadJson } from './utils/export';
-import { Loader2, Search, Activity, Download, CheckCheck, AlertCircle, Wifi, WifiOff, Sparkles, ToggleLeft, ToggleRight } from 'lucide-react';
+import { Loader2, Search, Activity, Download, CheckCheck, AlertCircle, Wifi, WifiOff, Sparkles } from 'lucide-react';
 
 type ApiStatus = 'checking' | 'ready' | 'starting' | 'offline';
 
@@ -34,6 +34,7 @@ function AISettingsButton() {
 }
 
 function AppContent() {
+  const { clearAnalysisCache, settings, analyzeAllEntities, batchAnalysis, cancelBatchAnalysis, analysisCache } = useAI();
   const [inputText, setInputText] = useState('');
   const [result, setResult] = useState<EntityLinkingResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -98,6 +99,7 @@ function AppContent() {
     setError(null);
     setActiveEntityKey(null);
     setAnnotations({});
+    clearAnalysisCache(); // Clear AI analysis cache when processing new text
     setShowInput(false);
 
     try {
@@ -117,7 +119,7 @@ function AppContent() {
     } finally {
       setIsLoading(false);
     }
-  }, [inputText, topK, threshold]);
+  }, [inputText, topK, threshold, clearAnalysisCache]);
 
   const handleConceptSelect = useCallback((entityKey: string, conceptId: string) => {
     setAnnotations(prev => ({ ...prev, [entityKey]: conceptId }));
@@ -230,29 +232,67 @@ function AppContent() {
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
-              {/* Color Mode Toggle */}
-              <button
-                onClick={() => setColorMode(colorMode === 'ambiguity' ? 'confidence' : 'ambiguity')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors bg-slate-100 hover:bg-slate-200 text-slate-600"
-                title={colorMode === 'ambiguity'
-                  ? 'Currently showing: Ambiguity (closeness of alternatives). Click to show Confidence (raw score).'
-                  : 'Currently showing: Confidence (raw score). Click to show Ambiguity (closeness of alternatives).'}
-              >
-                {colorMode === 'ambiguity' ? (
-                  <ToggleLeft className="w-4 h-4" />
-                ) : (
-                  <ToggleRight className="w-4 h-4" />
-                )}
-                <span className="hidden sm:inline">
-                  {colorMode === 'ambiguity' ? 'Ambiguity' : 'Confidence'}
-                </span>
-              </button>
+            {/* Score Mode Toggle - Prominent segmented control */}
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-500 hidden sm:inline">Highlight by:</span>
+              <div className="flex rounded-lg p-0.5 bg-slate-200">
+                <button
+                  onClick={() => setColorMode('ambiguity')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md transition-all ${
+                    colorMode === 'ambiguity'
+                      ? 'bg-amber-500 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-800 hover:bg-slate-300'
+                  }`}
+                  title="Ambiguity: Colors show how close alternatives are (high = many similar candidates)"
+                >
+                  <AlertCircle className="w-4 h-4" />
+                  <span>Ambiguity</span>
+                </button>
+                <button
+                  onClick={() => setColorMode('confidence')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md transition-all ${
+                    colorMode === 'confidence'
+                      ? 'bg-blue-500 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-800 hover:bg-slate-300'
+                  }`}
+                  title="Confidence: Colors show raw model confidence score"
+                >
+                  <Activity className="w-4 h-4" />
+                  <span>Confidence</span>
+                </button>
+              </div>
             </div>
 
             {result && (
               <div className="flex items-center gap-3">
                 <ProgressBar reviewed={reviewedCount} total={totalCount} />
+
+                {/* AI Analyze All Button */}
+                {settings.isConfigured && (
+                  batchAnalysis.isRunning ? (
+                    <div className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-indigo-700 bg-indigo-50 rounded-lg">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{batchAnalysis.completed}/{batchAnalysis.total}</span>
+                      <button
+                        onClick={cancelBatchAnalysis}
+                        className="ml-1 text-indigo-500 hover:text-indigo-700"
+                        title="Cancel"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => analyzeAllEntities(result.entities, result.text, getEntityKey)}
+                      disabled={Object.keys(analysisCache).length === result.entities.length}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors"
+                      title="Run AI analysis on all mentions"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      AI Analyze All
+                    </button>
+                  )
+                )}
 
                 <button
                   onClick={handleAcceptAll}

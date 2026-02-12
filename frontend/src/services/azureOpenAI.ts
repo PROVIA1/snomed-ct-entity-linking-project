@@ -1,14 +1,12 @@
 import { AISettings } from '../contexts/AIContext';
-import { LinkedEntity, LLMExplanation, ExplanationVerdict, ChatMessage } from '../types';
+import { LinkedEntity, LLMExplanation, ExplanationVerdict, ChatMessage, AnalysisResult } from '../types';
+
+export type { AnalysisResult };
 
 export interface AnalysisRequest {
   entity: LinkedEntity;
   noteText: string;
   settings: AISettings;
-}
-
-export interface AnalysisResult extends LLMExplanation {
-  error?: string;
 }
 
 const SYSTEM_PROMPT = `You are a clinical terminology expert specializing in SNOMED CT coding. Your task is to analyze a medical mention from a clinical note and evaluate candidate SNOMED CT concepts.
