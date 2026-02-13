@@ -1,41 +1,49 @@
 #!/usr/bin/env python3
 """
-Full Pipeline: Span Detection + SNOMED Entity Linking.
+Full Pipeline: Span Detection + SNOMED Entity Linking + Optional Verification.
 
 This script orchestrates the complete entity linking pipeline:
 - Stage 1: Span detection (GatorTron/GLiNER/BioClinicalBERT + dictionary spotter)
 - Stage 2: SNOMED concept linking (KRISSBERT/SapBERT + Qdrant)
+- Stage 3: LLM-based concept verification (optional, via --verify flag)
 
 Usage:
     # Full pipeline on test set (default: gatortron + krissbert)
-    python run_full_pipeline.py
+    python research/scripts/run_full_pipeline.py
 
     # Choose NER model for Stage 1 (gliner, gatortron, bioclinicalbert)
-    python run_full_pipeline.py --ner-model gliner
-    python run_full_pipeline.py --ner-model gatortron
-    python run_full_pipeline.py --ner-model bioclinicalbert
+    python research/scripts/run_full_pipeline.py --ner-model gliner
+    python research/scripts/run_full_pipeline.py --ner-model gatortron
+    python research/scripts/run_full_pipeline.py --ner-model bioclinicalbert
 
     # Choose linker model for Stage 2 (krissbert or sapbert)
-    python run_full_pipeline.py --linker-model krissbert
-    python run_full_pipeline.py --linker-model sapbert
+    python research/scripts/run_full_pipeline.py --linker-model krissbert
+    python research/scripts/run_full_pipeline.py --linker-model sapbert
 
     # Combine both options
-    python run_full_pipeline.py --ner-model gliner --linker-model sapbert
-    python run_full_pipeline.py --ner-model gatortron --linker-model krissbert
+    python research/scripts/run_full_pipeline.py --ner-model gliner --linker-model sapbert
+    python research/scripts/run_full_pipeline.py --ner-model gatortron --linker-model krissbert
+
+    # With Stage 3 verification (LLM-based)
+    python research/scripts/run_full_pipeline.py --verify --verify-backend openai
+    python research/scripts/run_full_pipeline.py --verify --verify-backend ollama --verify-model qwen2.5:32b-instruct-q4_K_M
 
     # Text mode - extract entities and link to SNOMED (uses GLiNER for extraction)
-    python run_full_pipeline.py --text "Patient has chest pain and fever"
-    python run_full_pipeline.py --text "chest pain" --linker-model sapbert
+    python research/scripts/run_full_pipeline.py --text "Patient has chest pain and fever"
+    python research/scripts/run_full_pipeline.py --text "chest pain" --linker-model sapbert
+
+    # Text mode with Stage 3 verification
+    python research/scripts/run_full_pipeline.py --text "Patient has chest pain and fever" --verify --verify-backend ollama
 
     # Custom input/output
-    python run_full_pipeline.py --output path/to/output.csv
+    python research/scripts/run_full_pipeline.py --output path/to/output.csv
 
     # Setup prerequisites (Qdrant, index, etc.)
-    python run_full_pipeline.py --setup
-    python run_full_pipeline.py --setup --linker-model sapbert
+    python research/scripts/run_full_pipeline.py --setup
+    python research/scripts/run_full_pipeline.py --setup --linker-model sapbert
 
     # Skip Stage 1 (use existing predictions)
-    python run_full_pipeline.py --skip-stage1 --linker-model krissbert
+    python research/scripts/run_full_pipeline.py --skip-stage1 --linker-model krissbert
 
 Prerequisites:
     1. Qdrant running (docker run -d -p 6333:6333 qdrant/qdrant)
@@ -73,12 +81,14 @@ PROJECT_ROOT = SCRIPTS_DIR.parent.parent  # research/scripts -> project root
 # Stage scripts
 STAGE1_SCRIPT = SCRIPTS_DIR / "stage_1" / "run_stage1_pipeline.py"
 STAGE2_SCRIPT = SCRIPTS_DIR / "stage_2" / "run_stage2_pipeline.py"
+STAGE3_SCRIPT = SCRIPTS_DIR / "concept_id_verification_agent" / "run_verification.py"
 STAGE2_DIR = SCRIPTS_DIR / "stage_2"
 EXTRACT_TERMS_SCRIPT = STAGE2_DIR / "extract_snomed_terms.py"
 
 # Output paths
 STAGE1_OUTPUT = PROJECT_ROOT / "research" / "results" / "stage1_output" / "stage1_predictions.csv"
 STAGE2_OUTPUT = PROJECT_ROOT / "research" / "results" / "stage2_output" / "linked_predictions.csv"
+STAGE3_OUTPUT = PROJECT_ROOT / "research" / "results" / "stage3_output" / "verified_predictions.csv"
 TERMS_PARQUET = PROJECT_ROOT / "research" / "data" / "snomedgraph" / "terms.parquet"
 MODELS_DIR = PROJECT_ROOT / "research" / "models"
 
@@ -316,7 +326,8 @@ def check_prerequisites_quick(gliner_model: str = None, linker_model: str = DEFA
     return len(missing) == 0, missing
 
 
-def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_model: str = None, linker_model: str = DEFAULT_LINKER_MODEL):
+def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_model: str = None, linker_model: str = DEFAULT_LINKER_MODEL,
+                  verify: bool = False, verify_backend: str = "ollama", verify_model: str = None):
     """
     Text mode: Extract entities from text and link to SNOMED.
     Combines GLiNER extraction (stage 1) with linker model linking (stage 2).
@@ -527,6 +538,50 @@ def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_mod
             print(f"     Matched term: {c['term']}")
             print(f"     ID: {c['concept_id']} | Score: {c['score']:.4f}")
 
+    # ─────────────────────────────────────────────────────────────────────
+    # Stage 3: Verification (optional)
+    # ─────────────────────────────────────────────────────────────────────
+    if verify and results:
+        print_header("STAGE 3: LLM-based Concept Verification")
+        print(f"Backend: {verify_backend}")
+        print(f"Model: {verify_model or ('default for ' + verify_backend)}")
+
+        from concept_id_verification_agent import VerificationAgent, VerificationInput
+
+        agent = VerificationAgent(model=verify_model, backend=verify_backend)
+
+        # Inject note text so context tools work
+        agent.tool_handlers.notes["text_mode"] = text
+
+        import asyncio
+
+        for res in results:
+            print(f"\n{'─'*60}")
+            print(f"Verifying: \"{res['mention']}\"")
+
+            input_data = VerificationInput(
+                mention=res["mention"],
+                candidates=res["candidates"],
+                note_id="text_mode",
+                note_text=text,
+                start=res["start"],
+                end=res["end"],
+                entity_type=res.get("type"),
+            )
+
+            result = asyncio.run(agent.verify(input_data))
+
+            print(f"  Status: {result.status}")
+            print(f"  Verified: {result.verified_concept_id} - {result.verified_fsn}")
+            print(f"  Confidence: {result.confidence}")
+            print(f"  Reasoning: {result.reasoning}")
+            print(f"  Tools called: {result.tools_called}")
+
+            # Check if concept changed
+            original_id = res["candidates"][0]["concept_id"] if res["candidates"] else None
+            if result.verified_concept_id and result.verified_concept_id != original_id:
+                print(f"  ** CHANGED from {original_id} **")
+
     return results
 
 
@@ -584,6 +639,31 @@ def main():
         default=DEFAULT_NER_MODEL,
         help=f"NER model to use for Stage 1 (default: {DEFAULT_NER_MODEL})"
     )
+    # Stage 3 verification options
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Run Stage 3: LLM-based concept verification after linking"
+    )
+    parser.add_argument(
+        "--verify-backend",
+        type=str,
+        default="ollama",
+        choices=["ollama", "anthropic", "nvidia", "openai"],
+        help="LLM backend for Stage 3 verification (default: ollama)"
+    )
+    parser.add_argument(
+        "--verify-model",
+        type=str,
+        default=None,
+        help="Model for Stage 3 verification (default: backend-specific default)"
+    )
+    parser.add_argument(
+        "--verify-concurrency",
+        type=int,
+        default=5,
+        help="Max concurrent API calls for Stage 3 (default: 5)"
+    )
     args = parser.parse_args()
 
     linker_model = args.linker_model
@@ -596,7 +676,14 @@ def main():
 
     # Text mode
     if args.text:
-        run_text_mode(args.text, args.topk, gliner_model=args.gliner_model, linker_model=linker_model)
+        run_text_mode(
+            args.text, args.topk,
+            gliner_model=args.gliner_model,
+            linker_model=linker_model,
+            verify=args.verify,
+            verify_backend=args.verify_backend,
+            verify_model=args.verify_model,
+        )
         return
 
     # Full pipeline mode
@@ -606,6 +693,8 @@ def main():
     print("  FULL ENTITY LINKING PIPELINE")
     print(f"  Stage 1: Span Detection ({ner_model.upper()} + Dictionary)")
     print(f"  Stage 2: SNOMED Linking ({linker_model.upper()} + Qdrant)")
+    if args.verify:
+        print(f"  Stage 3: Verification ({args.verify_backend.upper()})")
     print("="*70)
 
     # Stage 1: Span Detection
@@ -650,6 +739,31 @@ def main():
     if not run_cmd(stage2_cmd, f"Running stage 2 pipeline with {linker_model}..."):
         print("\nERROR: Stage 2 failed")
         sys.exit(1)
+
+    # Stage 3: Verification (optional)
+    if args.verify:
+        print_header("STAGE 3: LLM-based Concept Verification")
+
+        if not STAGE3_SCRIPT.exists():
+            print(f"ERROR: Stage 3 script not found: {STAGE3_SCRIPT}")
+            sys.exit(1)
+
+        stage3_output = STAGE3_OUTPUT
+        stage3_cmd = [
+            "python", str(STAGE3_SCRIPT),
+            "--input", str(output_path),
+            "--output", str(stage3_output),
+            "--backend", args.verify_backend,
+            "--concurrency", str(args.verify_concurrency),
+        ]
+        if args.verify_model:
+            stage3_cmd.extend(["--model", args.verify_model])
+
+        if not run_cmd(stage3_cmd, f"Running stage 3 verification with {args.verify_backend}..."):
+            print("\nERROR: Stage 3 failed")
+            sys.exit(1)
+
+        output_path = stage3_output
 
     # Done
     print("\n" + "="*70)

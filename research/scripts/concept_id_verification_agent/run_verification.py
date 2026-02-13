@@ -14,7 +14,7 @@ Verification Strategy:
 Supports four backends:
 - Ollama (default): Local models like Qwen 2.5, Llama, etc. No API key needed.
 - Anthropic: Claude API. Requires ANTHROPIC_API_KEY.
-- NVIDIA: NVIDIA NIM API (Kimi K2.5, etc.). Requires NVIDIA_API_KEY. Free tier available!
+- NVIDIA: NVIDIA NIM API (Kimi K2.5, etc.). Requires NVIDIA_API_KEY. 
 - OpenAI: GPT-4o, GPT-4o-mini, etc. Requires OPENAI_API_KEY.
 
 Usage:
@@ -47,6 +47,14 @@ Prerequisites:
     - OpenAI backend: OPENAI_API_KEY environment variable set
     - Stage 2 output CSV with columns: note_id, start, end, mention, concept_id, score, fsn, semantic_tag
     - Access to SNOMED RF2 files and Qdrant (for tool execution)
+
+Example text usage
+    python  research/scripts/concept_id_verification_agent/run_verification.py \
+    --backend ollama \
+    --model qwen2.5:32b-instruct-q4_K_M \
+    --text "block" \
+    --note "Cardiac: Regular rate and rhythm. ECG shows right bundle branch block. No murmurs, rubs, or gallops."
+
 """
 
 from __future__ import annotations
@@ -582,9 +590,22 @@ def run_interactive(
     # For interactive mode, we'll use the Qdrant search directly
     handlers = get_tool_handlers()
 
+    # Inject the interactive note so context tools (expand_context, etc.) work
+    handlers.notes["interactive"] = note
+
+    # Extract left/right context around the mention for better embeddings
+    mention_pos = note.lower().find(text.lower())
+    context_left = ""
+    context_right = ""
+    if mention_pos != -1:
+        context_left = note[max(0, mention_pos - 64):mention_pos].strip()
+        context_right = note[mention_pos + len(text):mention_pos + len(text) + 64].strip()
+
     print(f"\nSearching for candidates for: '{text}'")
     search_result = handlers.search_similar_concepts(
         query_text=text,
+        context_left=context_left,
+        context_right=context_right,
         limit=5
     )
 

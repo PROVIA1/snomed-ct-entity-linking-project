@@ -10,69 +10,16 @@ import argparse
 import json
 import os
 import re
-import sys
-from collections import defaultdict
 from pathlib import Path
-from typing import List, Dict, Optional, Any, Tuple
+from typing import List, Dict, Optional, Any
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
-from tqdm import tqdm
 from transformers import AutoTokenizer, AutoModel
 from qdrant_client import QdrantClient
 from qdrant_client.models import QueryRequest, Filter, FieldCondition, MatchAny
-
-# Clinical note section headers for MIMIC (same as indexing)
-SECTION_HEADINGS = [
-    "Name:", "Unit No:", "Admission Date:", "Discharge Date:", "Date of Birth:",
-    "Sex:", "Service:", "Allergies:", "Attending:", "Chief Complaint:",
-    "History of Present Illness:", "Past Medical History:", "Social History:",
-    "Family History:", "Physical Exam:", "Pathology:", "Brief Hospital Course:",
-    "Medications on Admission:", "Discharge Medications:", "Discharge Disposition:",
-    "Discharge Diagnosis:", "Discharge Condition:", "Discharge Instructions:",
-    "Followup Instructions:", "Discharge:", "Pertinent Results:", "Studies:",
-    "Major Surgical or Invasive Procedure:", "Review of systems:", "REVIEW OF SYSTEMS:",
-    "ROS:", "Labs:", "Imaging:", "LABS:", "Vitals:", "Active Issues:",
-    "Chronic Issues:", "Transitional Issues:", "FINAL DIAGNOSIS:", "Assessment and Plan:",
-]
-
-
-def extract_sections(text: str) -> dict:
-    """Extract section boundaries. Returns {section_name: (start, end)}."""
-    if not text:
-        return {}
-
-    escaped_headings = [re.escape(h) for h in SECTION_HEADINGS]
-    pattern = r"(" + "|".join(escaped_headings) + r")"
-
-    sections = {}
-    matches = list(re.finditer(pattern, text, re.IGNORECASE))
-
-    for i, match in enumerate(matches):
-        section_name = match.group(1)
-        start = match.start()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-
-        # Normalize to canonical form
-        for heading in SECTION_HEADINGS:
-            if heading.lower() == section_name.lower():
-                section_name = heading
-                break
-
-        sections[section_name] = (start, end)
-
-    return sections
-
-
-def get_section_for_span(sections: dict, start: int, end: int) -> Optional[str]:
-    """Return section name containing the span, or None."""
-    for section_name, (sec_start, sec_end) in sections.items():
-        if start >= sec_start and end <= sec_end:
-            return section_name
-    return None
-
 
 def clean_mention(text: str) -> Optional[str]:
     if text is None:
@@ -145,165 +92,32 @@ def embed_batch(tok, mdl, texts: List[str], device: str, max_len: int, pooling: 
     v = F.normalize(v, p=2, dim=1)
     return v.detach().cpu().numpy().astype(np.float32)
 
-def collapse_hits_to_concepts_scored(
-    hits,
-    topk: int,
-    per_concept_terms: int = 5,
-    query_section: Optional[str] = None,
-    section_margin: float = 0.005,
-    query_semantic_tag: Optional[str] = None,
-    tag_margin: float = 0.01,
-    type_first: bool = False,
-):
-    """
-    Collapse term-level hits to concept-level candidates.
-
-    Uses max score per concept. Supports type-first ranking (strict) or soft
-    tiebreaking (within tag_margin). Section matching used for tiebreaking.
-    """
-    by_cid: Dict[str, Dict[str, Any]] = {}
+def dedupe_hits_to_concepts(hits, topk: int) -> List[Dict[str, Any]]:
+    """Deduplicate hits by concept_id, keeping best score per concept."""
+    concept_best: Dict[str, Dict[str, Any]] = {}
 
     for h in hits:
         p = getattr(h, "payload", None) or {}
         if not isinstance(p, dict):
             continue
 
-        cid = p.get("concept_id")
-        if not cid:
+        concept_id = p.get("concept_id")
+        if not concept_id:
             continue
 
         score = float(getattr(h, "score", 0.0))
-        term = p.get("term")
-        semantic_tag = p.get("semantic_tag")
-        source = p.get("source")
-        hit_section = p.get("section")
 
-        # Track if any hit for this concept matches the query section
-        section_match = (
-            query_section is not None
-            and hit_section is not None
-            and hit_section == query_section
-        )
-
-        entry = by_cid.get(cid)
-        if entry is None:
-            entry = {
-                "concept_id": cid,
-                "concept_score": score,
-                "best_term": term if isinstance(term, str) and term else None,
-                "semantic_tag": semantic_tag,
-                "source": source,
-                "terms": [],
-                "_seen_terms": set(),
-                "_section_match": section_match,
+        if concept_id not in concept_best or score > concept_best[concept_id]["score"]:
+            concept_best[concept_id] = {
+                "concept_id": concept_id,
+                "score": score,
+                "semantic_tag": p.get("semantic_tag"),
+                "matched_term": p.get("term"),
+                "source": p.get("source"),
             }
-            by_cid[cid] = entry
-        else:
-            if score > entry["concept_score"]:
-                entry["concept_score"] = score
-                if isinstance(term, str) and term:
-                    entry["best_term"] = term
 
-            if entry.get("semantic_tag") is None and semantic_tag is not None:
-                entry["semantic_tag"] = semantic_tag
-
-            if section_match:
-                entry["_section_match"] = True
-
-        if isinstance(term, str) and term and term not in entry["_seen_terms"]:
-            entry["_seen_terms"].add(term)
-            entry["terms"].append((score, term))
-
-    # Helper function for tag matching
-    def tag_matches(candidate_tag: Optional[str], query_tag: str) -> bool:
-        if candidate_tag is None:
-            return False
-        ct = candidate_tag.lower()
-        qt = query_tag.lower()
-        # Direct match
-        if ct == qt:
-            return True
-        tag_families = {
-            "finding": {"finding", "disorder"},
-            "disorder": {"finding", "disorder"},
-            "body structure": {"body structure", "morphologic abnormality", "cell structure"},
-            "morphologic abnormality": {"body structure", "morphologic abnormality"},
-            "cell structure": {"body structure", "cell structure"},
-            "procedure": {"procedure", "regime/therapy"},
-            "regime/therapy": {"procedure", "regime/therapy"},
-        }
-        family = tag_families.get(qt, {qt})
-        return ct in family
-
-    # Sort by score first
-    ranked = sorted(
-        by_cid.values(),
-        key=lambda d: d["concept_score"],
-        reverse=True
-    )
-
-    # Type-first ranking: all type-matched first, then unmatched as fallback
-    if type_first and query_semantic_tag is not None and len(ranked) >= 2:
-        type_matched = [r for r in ranked if tag_matches(r.get("semantic_tag"), query_semantic_tag)]
-        type_unmatched = [r for r in ranked if not tag_matches(r.get("semantic_tag"), query_semantic_tag)]
-
-        if type_matched:
-            # Type-matched candidates first (sorted by score), then unmatched
-            ranked = sorted(type_matched, key=lambda d: d["concept_score"], reverse=True)
-            ranked += sorted(type_unmatched, key=lambda d: d["concept_score"], reverse=True)
-        # else: no type matches, keep original ranking
-
-    # Soft tiebreaking (only if not using type_first)
-    elif len(ranked) >= 2:
-        top_score = ranked[0]["concept_score"]
-
-        # Section-based tiebreaking
-        if query_section is not None and section_margin > 0:
-            close_candidates = [r for r in ranked if top_score - r["concept_score"] <= section_margin]
-            if len(close_candidates) > 1:
-                section_matched = [r for r in close_candidates if r.get("_section_match")]
-                if section_matched and not ranked[0].get("_section_match"):
-                    best_match = max(section_matched, key=lambda d: d["concept_score"])
-                    ranked.remove(best_match)
-                    ranked.insert(0, best_match)
-                    top_score = ranked[0]["concept_score"]  # Update for tag check
-
-        # Semantic tag tiebreaking (soft)
-        if query_semantic_tag is not None and tag_margin > 0:
-            close_candidates = [r for r in ranked if top_score - r["concept_score"] <= tag_margin]
-            if len(close_candidates) > 1:
-                tag_matched = [r for r in close_candidates if tag_matches(r.get("semantic_tag"), query_semantic_tag)]
-                if tag_matched and not tag_matches(ranked[0].get("semantic_tag"), query_semantic_tag):
-                    best_match = max(tag_matched, key=lambda d: d["concept_score"])
-                    ranked.remove(best_match)
-                    ranked.insert(0, best_match)
-
-    # Section tiebreaking also applies in type_first mode (within type-matched group)
-    if type_first and query_section is not None and section_margin > 0 and len(ranked) >= 2:
-        top_score = ranked[0]["concept_score"]
-        close_candidates = [r for r in ranked if top_score - r["concept_score"] <= section_margin]
-        if len(close_candidates) > 1:
-            section_matched = [r for r in close_candidates if r.get("_section_match")]
-            if section_matched and not ranked[0].get("_section_match"):
-                best_match = max(section_matched, key=lambda d: d["concept_score"])
-                ranked.remove(best_match)
-                ranked.insert(0, best_match)
-
-    ranked = ranked[:topk]
-
-    for r in ranked:
-        r["terms"] = [
-            t for _, t in
-            sorted(r["terms"], key=lambda x: x[0], reverse=True)[:per_concept_terms]
-        ]
-        r.pop("_seen_terms", None)
-        r["section_match"] = r.pop("_section_match", False)
-        if query_semantic_tag is not None:
-            r["tag_match"] = tag_matches(r.get("semantic_tag"), query_semantic_tag)
-        else:
-            r["tag_match"] = None
-
-    return ranked
+    sorted_concepts = sorted(concept_best.values(), key=lambda x: x["score"], reverse=True)
+    return sorted_concepts[:topk]
 
 def load_collection_metadata(collection: str) -> Dict[str, Any]:
     """Load collection metadata from meta.json if available."""
@@ -328,25 +142,9 @@ def main():
 
     ap.add_argument("--sapbert-model", default=os.environ.get("SAPBERT_MODEL", "cambridgeltl/SapBERT-from-PubMedBERT-fulltext"))
     ap.add_argument("--max-len", type=int, default=int(os.environ.get("MAX_LEN", "128")))
-    ap.add_argument("--topn-terms", type=int, default=int(os.environ.get("TOPN_TERMS", "200")))
+    ap.add_argument("--topn-terms", type=int, default=int(os.environ.get("TOPN_TERMS", "5000")))
     ap.add_argument("--topk-concepts", type=int, default=int(os.environ.get("TOPK_CONCEPTS", "20")))
     ap.add_argument("--embed-batch", type=int, default=int(os.environ.get("EMBED_BATCH", "256")))
-    ap.add_argument("--terms-per-concept", type=int, default=5)
-
-    # Section-based disambiguation
-    ap.add_argument("--section-margin", type=float, default=0,
-                    help="Score margin for section-based tiebreaking (0 to disable)")
-
-    # Semantic tag soft filtering (uses entity_type from GLiNER if available)
-    ap.add_argument("--tag-margin", type=float, default=0.01,
-                    help="Score margin for semantic tag tiebreaking (0 to disable). "
-                         "Uses entity_type column from predictions if available.")
-
-    # Type-first ranking mode
-    ap.add_argument("--type-first", action="store_true", default=False,
-                    help="Enable type-first ranking: all type-matched candidates ranked first, "
-                         "then unmatched as fallback. Best when entity_type accuracy is >95%%. "
-                         "Overrides --tag-margin soft tiebreaking.")
 
     # Type-filter mode (filter at search time)
     ap.add_argument("--type-filter", action="store_true", default=False,
@@ -390,63 +188,34 @@ def main():
 
     # Check if entity_type column exists (from GLiNER predictions)
     has_entity_type = "entity_type" in pred.columns
-    if has_entity_type and (args.tag_margin > 0 or args.type_first or args.type_filter):
-        mode = "TYPE-FILTER search" if args.type_filter else ("TYPE-FIRST ranking" if args.type_first else "soft filtering")
-        print(f"\nFound entity_type column - will use for semantic tag {mode}")
+    if has_entity_type and args.type_filter:
+        print(f"\nFound entity_type column - will use for TYPE-FILTER search")
         print(f"Entity type distribution:")
         print(pred["entity_type"].value_counts())
-    elif args.tag_margin > 0 or args.type_first or args.type_filter:
-        print(f"\nNo entity_type column found - semantic tag filtering disabled")
+    elif args.type_filter:
+        print(f"\nNo entity_type column found - type filtering disabled")
 
-    # Pre-compute sections for each note (for section-based tiebreaking)
-    note_sections = {}
-    if args.section_margin > 0:
-        print("\nExtracting sections from notes...")
-        for note_id, text in tqdm(note_text.items(), desc="Parsing sections"):
-            if text:
-                note_sections[note_id] = extract_sections(text)
-            else:
-                note_sections[note_id] = {}
-
-    def slice_mention_with_section(row) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-        """Returns (raw_mention, augmented_mention, section)."""
+    def slice_mention(row) -> Optional[str]:
+        """Extract and clean mention from note text."""
         txt = note_text.get(str(row["note_id"]), "")
         if not isinstance(txt, str) or not txt:
-            return None, None, None
+            return None
         try:
             s = int(row["start"])
             e = int(row["end"])
             if s < 0 or e <= s or e > len(txt):
-                return None, None, None
-
-            raw = clean_mention(txt[s:e])
-            if raw is None:
-                return None, None, None
-
-            # Get section for this span (for tiebreaking)
-            section = None
-            if args.section_margin > 0:
-                sections = note_sections.get(str(row["note_id"]), {})
-                section = get_section_for_span(sections, s, e)
-
-            return raw, raw, section
+                return None
+            return clean_mention(txt[s:e])
         except Exception:
-            return None, None, None
+            return None
 
-    # Extract mentions with section info
-    results = pred.apply(slice_mention_with_section, axis=1, result_type="expand")
-    pred["mention_raw"] = results[0]
-    pred["mention"] = results[1]
-    pred["section"] = results[2]
+    # Extract mentions
+    pred["mention_raw"] = pred.apply(slice_mention, axis=1)
+    pred["mention"] = pred["mention_raw"]
 
     pred = pred[pred["mention"].notna()].reset_index(drop=True)
 
     print(f"Rows after slicing+cleaning: {len(pred):,}")
-
-    if args.section_margin > 0:
-        section_counts = pred["section"].value_counts(dropna=False)
-        print(f"\nSection distribution (top 10):")
-        print(section_counts.head(10))
 
     client = connect_qdrant(args.qdrant_url, args.qdrant_api_key)
     tok = AutoTokenizer.from_pretrained(args.sapbert_model)
@@ -509,40 +278,20 @@ def main():
 
         for j, res in enumerate(results):
             row = pred.iloc[i + j]
-            query_section = row["section"] if args.section_margin > 0 else None
-
-            query_semantic_tag = None
-            if has_entity_type and (args.tag_margin > 0 or args.type_first):
-                et = row["entity_type"]
-                if pd.notna(et) and isinstance(et, str) and et.strip():
-                    query_semantic_tag = et.strip().lower()
 
             hits = res.points if hasattr(res, "points") else res
-            ranked = collapse_hits_to_concepts_scored(
-                hits,
-                topk=args.topk_concepts,
-                per_concept_terms=args.terms_per_concept,
-                query_section=query_section,
-                section_margin=args.section_margin,
-                query_semantic_tag=query_semantic_tag,
-                tag_margin=args.tag_margin,
-                type_first=args.type_first,
-            )
+            ranked = dedupe_hits_to_concepts(hits, topk=args.topk_concepts)
 
             top1 = ranked[0]["concept_id"] if ranked else None
-            top1_score = ranked[0]["concept_score"] if ranked else None
+            top1_score = ranked[0]["score"] if ranked else None
             top1_tag = ranked[0].get("semantic_tag") if ranked else None
-            top1_best_term = ranked[0].get("best_term") if ranked else None
+            top1_term = ranked[0].get("matched_term") if ranked else None
             top1_source = ranked[0].get("source") if ranked else None
 
             cand_ids = [r["concept_id"] for r in ranked]
-            cand_scores = [f"{r['concept_score']:.6f}" for r in ranked]
+            cand_scores = [f"{r['score']:.6f}" for r in ranked]
             cand_tags = [str(r.get("semantic_tag") or "") for r in ranked]
-            cand_terms = [";".join(r.get("terms", [])) for r in ranked]
             cand_sources = [str(r.get("source") or "") for r in ranked]
-
-            top1_section_match = ranked[0].get("section_match", False) if ranked else False
-            top1_tag_match = ranked[0].get("tag_match") if ranked else None
 
             out_row = {
                 "note_id": str(row["note_id"]),
@@ -550,25 +299,21 @@ def main():
                 "end": int(row["end"]),
                 "mention_raw": row["mention_raw"],
                 "mention": row["mention"],
-                "section": row["section"],
 
                 "concept_id": top1,
-                "concept_score": top1_score,
+                "score": top1_score,
                 "semantic_tag": top1_tag,
-                "best_term": top1_best_term,
+                "matched_term": top1_term,
                 "source": top1_source,
-                "section_match": top1_section_match,
 
                 "concept_candidates": "|".join(cand_ids),
                 "candidate_scores": "|".join(cand_scores),
                 "candidate_semantic_tags": "|".join(cand_tags),
-                "candidate_terms": "|".join(cand_terms),
                 "candidate_sources": "|".join(cand_sources),
             }
 
             if has_entity_type:
                 out_row["entity_type"] = row["entity_type"]
-                out_row["tag_match"] = top1_tag_match
 
             out_rows.append(out_row)
 

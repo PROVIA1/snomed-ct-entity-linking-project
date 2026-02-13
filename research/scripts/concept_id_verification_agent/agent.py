@@ -893,8 +893,7 @@ class VerificationAgent:
             if tool_results:
                 messages.append({"role": "user", "content": tool_results})
 
-        # Max turns reached without submit_verification - this shouldn't happen often
-        # The model was prompted to call submit_verification but didn't comply
+        # Max turns reached without submit_verification 
         top_candidate = input_data.candidates[0] if input_data.candidates else None
         return VerificationResult(
             status="verified",
