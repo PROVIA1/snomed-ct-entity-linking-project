@@ -171,6 +171,13 @@ python research/scripts/agentic_reranker/run_reranking.py \
 python research/scripts/agentic_reranker/run_experiment.py \
     --n 500 --backend anthropic --concurrency 10
 
+# Conservative guardrails (recommended)
+# - block drop actions
+# - only keep top-1 changes when original top score <= 0.986
+python research/scripts/agentic_reranker/run_experiment.py \
+    --n 500 --backend anthropic --concurrency 10 \
+    --max-original-score-for-top1-change 0.986
+
 # Run with Opus + thinking via Claude Agent SDK (outside Claude Code)
 uv run python research/scripts/agentic_reranker/run_sdk_experiment.py \
     --n 50 --model opus --thinking-budget 10000 --concurrency 3
@@ -217,6 +224,15 @@ Local cache is enabled by default in the CLI runners (`run_reranking.py`, `run_e
 - Reranking cache: `research/results/reranked/cache/rerank`
 - Instruction tuning cache: `research/results/reranked/cache/instruction_tuning`
 - Disable tuning cache with `--no-cache`
+
+## Post-Rerank Guardrails
+
+To improve precision of reranking changes (and avoid expensive bad changes), runners support:
+
+- `--max-original-score-for-top1-change` (default: `0.986`)
+- `--allow-drop-action` (default: blocked unless explicitly enabled)
+
+This keeps the original prediction when the embedding model is already very confident.
 
 ## Output Format
 

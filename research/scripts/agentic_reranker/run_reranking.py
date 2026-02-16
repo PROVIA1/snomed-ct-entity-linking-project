@@ -289,7 +289,11 @@ def load_enriched_mentions(
 # ============================================================================
 
 
-def mentions_to_reranked_dataframe(mentions: list[dict]) -> pd.DataFrame:
+def mentions_to_reranked_dataframe(
+    mentions: list[dict],
+    allow_drop_action: bool = True,
+    max_original_score_for_top1_change: Optional[float] = None,
+) -> pd.DataFrame:
     """Convert reranked mentions to a DataFrame compatible with eval_topk.py.
 
     Output columns include both eval_topk-compatible columns and diagnostic columns.
@@ -298,6 +302,11 @@ def mentions_to_reranked_dataframe(mentions: list[dict]) -> pd.DataFrame:
     - rerank: standard reordering (concept_id = reranked top-1)
     - drop: concept_id = "", action = "drop"
     - modify_span: updated start/end/mention, original preserved
+
+    Optional post-rerank guardrails (for precision):
+    - if allow_drop_action is False, drop actions are reverted to original prediction
+    - if max_original_score_for_top1_change is set, changed top-1 predictions are
+      reverted when original top score is above this threshold
     """
     rows = []
 
@@ -308,8 +317,41 @@ def mentions_to_reranked_dataframe(mentions: list[dict]) -> pd.DataFrame:
         original_cand_ids = [c.get("concept_id", "") for c in candidates]
 
         action = reranking.get("action", "rerank")
+        raw_action = action
         was_reranked = bool(reranking)
         changed = reranking.get("changed", False)
+        top_score = float(m.get("top_score", 0) or 0)
+        guardrail_applied = False
+        guardrail_reason = ""
+
+        if action == "drop" and not allow_drop_action:
+            guardrail_applied = True
+            guardrail_reason = "drop_blocked"
+            action = "rerank"
+            changed = False
+            reranking = {
+                **reranking,
+                "ranked_concept_ids": original_cand_ids,
+                "action": "rerank",
+            }
+
+        if (
+            changed
+            and max_original_score_for_top1_change is not None
+            and top_score > max_original_score_for_top1_change
+        ):
+            guardrail_applied = True
+            guardrail_reason = (
+                f"score_gate:{top_score:.6f}>{max_original_score_for_top1_change:.6f}"
+            )
+            action = "rerank"
+            changed = False
+            reranking = {
+                **reranking,
+                "ranked_concept_ids": original_cand_ids,
+                "action": "rerank",
+                "modified_span": None,
+            }
 
         if action == "drop":
             row = {
@@ -329,7 +371,10 @@ def mentions_to_reranked_dataframe(mentions: list[dict]) -> pd.DataFrame:
                 "rerank_turns_used": reranking.get("turns_used", 0),
                 "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
                 "action": "drop",
+                "raw_action": raw_action,
                 "drop_reason": reranking.get("drop_reason", ""),
+                "guardrail_applied": guardrail_applied,
+                "guardrail_reason": guardrail_reason,
             }
         elif action == "modify_span":
             ranked_ids = reranking.get("ranked_concept_ids", original_cand_ids)
@@ -356,6 +401,9 @@ def mentions_to_reranked_dataframe(mentions: list[dict]) -> pd.DataFrame:
                 "rerank_turns_used": reranking.get("turns_used", 0),
                 "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
                 "action": "modify_span",
+                "raw_action": raw_action,
+                "guardrail_applied": guardrail_applied,
+                "guardrail_reason": guardrail_reason,
             }
         else:
             # Default: rerank
@@ -379,6 +427,9 @@ def mentions_to_reranked_dataframe(mentions: list[dict]) -> pd.DataFrame:
                 "rerank_turns_used": reranking.get("turns_used", 0),
                 "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
                 "action": "rerank",
+                "raw_action": raw_action,
+                "guardrail_applied": guardrail_applied,
+                "guardrail_reason": guardrail_reason,
             }
 
         rows.append(row)
@@ -397,6 +448,8 @@ async def rerank_mentions(
     config: RerankerConfig,
     max_rerankings: Optional[int] = None,
     checkpoint_path: Optional[Path] = None,
+    allow_drop_action: bool = True,
+    max_original_score_for_top1_change: Optional[float] = None,
 ) -> list[dict]:
     """Rerank mentions using the LLM agent.
 
@@ -508,7 +561,11 @@ async def rerank_mentions(
 
         # Auto-save checkpoint
         if checkpoint_path:
-            checkpoint_df = mentions_to_reranked_dataframe(mentions)
+            checkpoint_df = mentions_to_reranked_dataframe(
+                mentions,
+                allow_drop_action=allow_drop_action,
+                max_original_score_for_top1_change=max_original_score_for_top1_change,
+            )
             checkpoint_df.to_csv(checkpoint_path, index=False)
             print(
                 f"\n  Checkpoint saved: {chunk_end}/{len(inputs)} reranked -> {checkpoint_path}"
@@ -570,6 +627,17 @@ def main() -> None:
         "--autosave-interval", type=int, default=100,
         help="Save checkpoint every N rerankings (default: 100). 0 to disable.",
     )
+    parser.add_argument(
+        "--allow-drop-action",
+        action="store_true",
+        help="Allow action='drop' in final output (default: blocked for recall safety)",
+    )
+    parser.add_argument(
+        "--max-original-score-for-top1-change",
+        type=float,
+        default=0.986,
+        help="Only keep top-1 changes when original top score is <= this threshold. Use a negative value to disable.",
+    )
 
     args = parser.parse_args()
 
@@ -619,6 +687,12 @@ def main() -> None:
         print(f"Prompt templates: {args.prompts_dir}")
     if args.policies:
         print(f"Policies file: {args.policies}")
+    print(
+        "Guardrails: "
+        f"allow_drop_action={args.allow_drop_action}, "
+        "max_original_score_for_top1_change="
+        f"{None if args.max_original_score_for_top1_change < 0 else args.max_original_score_for_top1_change}"
+    )
 
     # Load data
     print("\nLoading enriched Stage 2 output...")
@@ -655,11 +729,23 @@ def main() -> None:
             config=config,
             max_rerankings=args.max_rerankings,
             checkpoint_path=checkpoint_path,
+            allow_drop_action=args.allow_drop_action,
+            max_original_score_for_top1_change=(
+                None if args.max_original_score_for_top1_change < 0
+                else args.max_original_score_for_top1_change
+            ),
         )
     )
 
     # Convert to DataFrame and save
-    result_df = mentions_to_reranked_dataframe(mentions)
+    result_df = mentions_to_reranked_dataframe(
+        mentions,
+        allow_drop_action=args.allow_drop_action,
+        max_original_score_for_top1_change=(
+            None if args.max_original_score_for_top1_change < 0
+            else args.max_original_score_for_top1_change
+        ),
+    )
 
     if args.batch_size is not None:
         batch_output_path = output_path.with_name(
@@ -687,6 +773,8 @@ def main() -> None:
     print(f"Mentions in this run: {len(result_df)}")
     print(f"Reranked by LLM: {reranked_count}")
     print(f"Top-1 changed: {changed_count}")
+    if "guardrail_applied" in result_df.columns:
+        print(f"Guardrails applied: {int(result_df['guardrail_applied'].sum())}")
 
     if reranked_count > 0:
         conf_counts = (

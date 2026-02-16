@@ -166,6 +166,8 @@ async def run_experiment(
     top_k: int = 5,
     max_tokens: int = 16000,
     thinking_budget: int = 10000,
+    allow_drop_action: bool = False,
+    max_original_score_for_top1_change: float | None = 0.986,
 ) -> dict:
     """Run reranking experiment with SDK backend and evaluate."""
     print("=" * 70)
@@ -174,6 +176,11 @@ async def run_experiment(
     print(f"  Backend: {backend}, Model: {model}")
     print(f"  Concurrency: {concurrency}, Top-K: {top_k}")
     print(f"  Max tokens: {max_tokens}, Thinking budget: {thinking_budget}")
+    print(
+        "  Guardrails: "
+        f"allow_drop_action={allow_drop_action}, "
+        f"max_original_score_for_top1_change={max_original_score_for_top1_change}"
+    )
     print("=" * 70)
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -261,7 +268,11 @@ async def run_experiment(
     print(f"  Changed top-1: {changed_count}/{len(results)} ({100*changed_count/len(results):.1f}%)")
 
     # Step 5: Save reranked output
-    reranked_df = mentions_to_reranked_dataframe(mentions)
+    reranked_df = mentions_to_reranked_dataframe(
+        mentions,
+        allow_drop_action=allow_drop_action,
+        max_original_score_for_top1_change=max_original_score_for_top1_change,
+    )
     reranked_only_path = RESULTS_DIR / f"{exp_tag}_reranked_only.csv"
     reranked_df.to_csv(reranked_only_path, index=False)
     print(f"  Saved: {reranked_only_path}")
@@ -404,6 +415,17 @@ def main():
         help="Max output tokens (default: 16000, must be > thinking-budget)")
     parser.add_argument("--thinking-budget", type=int, default=10000,
         help="Extended thinking budget (default: 10000)")
+    parser.add_argument(
+        "--allow-drop-action",
+        action="store_true",
+        help="Allow action='drop' in final output (default: blocked for recall safety)",
+    )
+    parser.add_argument(
+        "--max-original-score-for-top1-change",
+        type=float,
+        default=0.986,
+        help="Only keep top-1 changes when original top score is <= this threshold. Use a negative value to disable.",
+    )
     args = parser.parse_args()
 
     asyncio.run(run_experiment(
@@ -415,6 +437,11 @@ def main():
         top_k=args.top_k,
         max_tokens=args.max_tokens,
         thinking_budget=args.thinking_budget,
+        allow_drop_action=args.allow_drop_action,
+        max_original_score_for_top1_change=(
+            None if args.max_original_score_for_top1_change < 0
+            else args.max_original_score_for_top1_change
+        ),
     ))
 
 

@@ -233,6 +233,8 @@ async def run_experiment(
     max_tokens: int = 4096,
     thinking_budget: int = 0,
     policies_path: Path | None = None,
+    allow_drop_action: bool = False,
+    max_original_score_for_top1_change: float | None = 0.986,
 ) -> None:
     """Run the full reranking experiment with evaluation."""
     print("=" * 70)
@@ -240,6 +242,11 @@ async def run_experiment(
     print(f"Backend: {backend}, Model: {model or 'env/default'}")
     print(f"Concurrency: {concurrency}, Top-K: {top_k}")
     print(f"Offset: {offset}")
+    print(
+        "Guardrails: "
+        f"allow_drop_action={allow_drop_action}, "
+        f"max_original_score_for_top1_change={max_original_score_for_top1_change}"
+    )
     print("=" * 70)
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -330,10 +337,17 @@ async def run_experiment(
     print(f"  Changed top-1: {changed_count}/{len(results)} ({100*changed_count/len(results):.1f}%)")
 
     # Step 4: Save reranked output
-    reranked_df = mentions_to_reranked_dataframe(mentions)
+    reranked_df = mentions_to_reranked_dataframe(
+        mentions,
+        allow_drop_action=allow_drop_action,
+        max_original_score_for_top1_change=max_original_score_for_top1_change,
+    )
     reranked_only_path = RESULTS_DIR / f"{exp_tag}_reranked_only.csv"
     reranked_df.to_csv(reranked_only_path, index=False)
     print(f"  Reranked output: {reranked_only_path}")
+    if "guardrail_applied" in reranked_df.columns:
+        guardrail_count = int(reranked_df["guardrail_applied"].sum())
+        print(f"  Guardrails applied: {guardrail_count}")
 
     # Confidence distribution
     if "rerank_confidence" in reranked_df.columns:
@@ -370,7 +384,10 @@ async def run_experiment(
     print("IMPACT SUMMARY")
     print("=" * 70)
     print(f"  Mentions reranked: {len(results)}")
-    print(f"  Top-1 changed: {changed_count}")
+    print(f"  Top-1 changed (raw): {changed_count}")
+    if "rerank_changed_top1" in reranked_df.columns:
+        effective_changed = int(reranked_df["rerank_changed_top1"].sum())
+        print(f"  Top-1 changed (after guardrails): {effective_changed}")
     print(f"  Time: {elapsed:.1f}s ({per_mention:.1f}s/mention)")
 
     for metric in ["precision", "recall", "f1"]:
@@ -395,6 +412,17 @@ def main():
     parser.add_argument("--thinking-budget", type=int, default=0)
     parser.add_argument("--policies", type=Path, default=None,
         help="Path to policies JSON from instruction tuning")
+    parser.add_argument(
+        "--allow-drop-action",
+        action="store_true",
+        help="Allow action='drop' in final output (default: blocked for recall safety)",
+    )
+    parser.add_argument(
+        "--max-original-score-for-top1-change",
+        type=float,
+        default=0.986,
+        help="Only keep top-1 changes when original top score is <= this threshold. Use a negative value to disable.",
+    )
     args = parser.parse_args()
 
     asyncio.run(run_experiment(
@@ -407,6 +435,11 @@ def main():
         max_tokens=args.max_tokens,
         thinking_budget=args.thinking_budget,
         policies_path=args.policies,
+        allow_drop_action=args.allow_drop_action,
+        max_original_score_for_top1_change=(
+            None if args.max_original_score_for_top1_change < 0
+            else args.max_original_score_for_top1_change
+        ),
     ))
 
 
