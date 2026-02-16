@@ -1,321 +1,515 @@
 # SNOMED CT Entity Linking
 
-This repository contains an implementation and experimental framework for SNOMED CT entity linking, developed in the context of the SNOMED CT Entity Linking Challenge. The challenge focuses on linking spans of clinical text to standardized concepts in the SNOMED CT ontology, using annotated discharge summaries derived from MIMIC-IV-Note.
-
-The purpose of this project is to provide a structured foundation for exploring and evaluating various entity-linking approaches using the challenge dataset and the SNOMED CT terminology.
+An end-to-end pipeline for linking clinical text mentions to SNOMED CT concepts, developed in the context of the [SNOMED CT Entity Linking Challenge](https://physionet.org/content/snomed-ct-entity-challenge/1.1.0/). The pipeline detects medical entity spans in discharge summaries, links them to standardized SNOMED CT concept IDs, and optionally verifies and reranks concepts using an LLM agent.
 
 ---
 
 ## Background
 
-The SNOMED CT Entity Linking Challenge released a large corpus of de-identified clinical notes annotated with SNOMED CT Concept IDs. The task is to identify mention spans in clinical text and accurately link them to the correct concept in the SNOMED CT hierarchy.
+The SNOMED CT Entity Linking Challenge provides a large corpus of de-identified clinical notes (from MIMIC-IV-Note) annotated with SNOMED CT Concept IDs. The task is to:
+
+1. **Detect mention spans** in clinical text (e.g., "chest pain", "coronary artery ")
+2. **Link each mention** to the correct SNOMED CT concept ID
+
+The competition metric is **macro-averaged character-level IoU** across all SNOMED concepts.
+
+---
+
+## Pipeline Overview
+
+The pipeline consists of three stages:
+
+```
+Clinical Note
+     |
+     v
++--------------------------+
+| Stage 1: Span Detection  |   GatorTron / GLiNER / BioClinicalBERT
+|  + Dictionary Spotter    |   + Aho-Corasick dictionary matching
++--------------------------+
+     |
+     v
++--------------------------+
+| Stage 2: Concept Linking  |   KRISSBERT / SapBERT + Qdrant vector search
++--------------------------+
+     |
+     v
++--------------------------+
+| Stage 3: Verification     |   LLM-based (Ollama / OpenAI / Anthropic / NVIDIA)
+|  (optional)               |
++--------------------------+
+     |
+     v
+  Predictions CSV
+  (note_id, start, end, concept_id)
+```
+
+**Stage 1** identifies medical entity spans using a fine-tuned NER model combined with an Aho-Corasick dictionary spotter. Predictions are merged and deduplicated.
+
+**Stage 2** encodes each detected mention with a biomedical language model, searches a Qdrant vector index of SNOMED CT terms, and assigns the best-matching concept ID.
+
+**Stage 3** (optional) uses an LLM to verify uncertain concept assignments by reasoning over the clinical context, SNOMED hierarchy, and candidate concepts.
 
 ---
 
 ## Obtaining Data
 
-### 1. SNOMED CT Terminology
+Three data sources are required:
 
-Access to SNOMED CT requires registration through SNOMED International.
+### 1. SNOMED CT Terminology (RF2)
 
-Steps:
+Register at [SNOMED International](https://mlds.ihtsdotools.org/#/landing) and download the **International Edition in RF2 format**.
 
-1. Create an account at:  
-   https://www.snomed.org/get-snomed
-2. Log into the MLDS (Member Licensing and Distribution Service).
-3. Download the SNOMED CT International Edition in RF2 format.
+Place the extracted folder at:
+```
+research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z/
+```
 
-Once you have obtained the SNOMED CT RF2 files, you can construct a graph representation of the terminology using the `snomed_graph` library:
+The folder must contain `Snapshot/Terminology/` with Description, Relationship, and Concept files.
 
-https://github.com/VerataiLtd/snomed_graph/tree/main/snomed_graph
+### 2. Challenge Dataset (PhysioNet)
 
----
+Access the dataset at: https://physionet.org/content/snomed-ct-entity-challenge/1.1.0/
 
-### 2. Challenge Dataset
+Requires a PhysioNet account and completion of data-use certifications.
 
-The SNOMED CT Entity Linking Challenge dataset is hosted on PhysioNet: https://physionet.org/content/snomed-ct-entity-challenge/1.1.0/ 
+Place the files at:
+```
+research/data/mimic-iv_notes_training_set.csv
+research/data/train_annotations.csv
+research/data/mimic-iv_notes_test_set.csv
+research/data/test_annotations.csv
+```
 
-Access requires:
+### 3. Athena/OMOP Vocabulary
 
-- A PhysioNet account  
-- Completion of required data-use certifications
+Download the SNOMED vocabulary bundle from [Athena](https://athena.ohdsi.org/). Select at minimum the SNOMED vocabulary.
+
+Place the files at:
+```
+research/data/athena/CONCEPT.csv
+research/data/athena/CONCEPT_RELATIONSHIP.csv
+```
 
 ---
 
 ## Quick Start
 
-This section shows how to reproduce the current project setup: load data, build the SNOMED graph, run mention detection
+### Prerequisites
 
-### 0) Prerequisites
+- **Python:** 3.12+
+- **GPU:** NVIDIA GPU with CUDA (tested on RTX 4090, 16 GB VRAM)
+- **Docker:** Required for Qdrant vector database
+- **OS:** Ubuntu 24.04 LTS (tested)
 
-#### Obtaining the SNOMED Data
-
-Either get data from a team member, or [apply for access via the portal](https://mlds.ihtsdotools.org/#/landing) 
-Once access is granted, download the SnometCT international edition ((Example Link)[https://conf.spaces.snomed.org/wiki/spaces/RMT/pages/308020041/SNOMED+CT+December+2025+International+Edition+-+SNOMED+International+Release+notes]). 
-
-See below for where to place the data. 
-
-
-- **Python:** 3.12.3
-- **SNOMED CT RF2 release:** `SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z`
-  - The RF2 folder name must match the release name exactly (required by the graph loader).
-- **Data access:** You must have local access to:
-  - SNOMED CT International Edition (RF2)
-  - PhysioNet SNOMED CT Entity Linking Challenge dataset (v1.1.0)
-
-
-#### Environment
-
-The experiments in this repository were run on:
-
-- Ubuntu 24.04 LTS
-- NVIDIA GeForce RTX 4090 (CUDA 12.2, 16 GB VRAM)
-
-
-### 1) Clone the repository
+### 1) Clone and install
 
 ```bash
 git clone https://github.com/PROVIA1/snomed-ct-entity-linking-project.git
 cd snomed-ct-entity-linking-project
+
+python -m venv snomedenv
+source snomedenv/bin/activate
+
+pip install -r requirements.txt
 ```
 
-### 2) Create environment & install dependencies
-(Optional) Create and activate a Python virtual environment.
-
-Install the required Python dependencies for this project.
+Install PyTorch separately based on your CUDA version:
 ```bash
-python -m pip install -r requirements.txt
+# Example for CUDA 12.x
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
 ```
 
-#### PyTorch installation (recommended)
+### 2) Configure data paths
 
-Install PyTorch separately depending on your setup.
+All data paths are configured in `research/config.yaml`. The default paths match the directory structure described in [Obtaining Data](#obtaining-data). Edit if your paths differ:
 
-CPU-only:
-
-```bash
-pip install torch torchvision torchaudio
+```yaml
+data:
+  snomed_rf2_dir: "research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z"
+  physionet:
+    train_notes: "research/data/mimic-iv_notes_training_set.csv"
+    train_annotations: "research/data/train_annotations.csv"
+    test_notes: "research/data/mimic-iv_notes_test_set.csv"
+    test_annotations: "research/data/test_annotations.csv"
+  athena:
+    concept_file: "research/data/athena/CONCEPT.csv"
+    relationship_file: "research/data/athena/CONCEPT_RELATIONSHIP.csv"
+  terms_parquet: "research/data/snomedgraph/terms.parquet"
 ```
 
+The pipeline validates all paths at startup and exits with clear errors if any file is missing.
 
-### 3) Project structure overview
-
-The repository is organized as follows:
+### 3) Run the pipeline
 
 ```bash
+# One-time setup: start Qdrant, extract terms, build vector index
+python research/scripts/run_full_pipeline.py --setup
+
+# Run full pipeline (Stage 1 + Stage 2)
+python research/scripts/run_full_pipeline.py
+
+# Quick test with text input
+python research/scripts/run_full_pipeline.py --text "Patient has chest pain and fever"
+```
+
+---
+
+## Project Structure
+
+```
 snomed-ct-entity-linking-project/
-├── requirements.txt
 ├── README.md
+├── requirements.txt
 ├── research/
-│   ├── data/                                # This folder is added to .gitignore
-│   │   ├── snomedgraph/                    # SNOMED CT RF2 files and constructed graph
-│   │   │   ├── SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z/
-│   │   │   └── full_concept_graph.gml
-│   │   ├── mimic-iv_notes_training_set.csv
-│   │   └── train_annotations.csv
+│   ├── config.yaml                          # Central configuration (data paths, models, infra)
 │   │
-│   ├── scripts/                            # Core pipeline scripts
-│   │   ├── load_data.py                    # Dataset loading utilities
-│   │   ├── load_snomed_graph.py            # SNOMED CT graph loading
-│   │   ├── evaluation.py                   # Evaluation logic
-│   │   │
-│   │   ├── mention_detection/              # Mention detection
-│   │   │   ├── finetuning-gpt-4/            # GPT-4 fine-tuning and evaluation
-│   │   │   │   ├── prepare_finetune_dataset.py
-│   │   │   │   ├── finetune_openai.py
-│   │   │   │   └── evaluate_finetuned_model.py
-│   │   │   │
-│   │   │   ├── clinical_ner/               # Binary mention detection
-│   │   │   │   ├── train_clinical_ner.py
-│   │   │   │   ├── inference_clinical_ner.py
-│   │   │   │   └── test_data_pipeline.py
-│   │   │   │
-│   │   │   ├── clinical_ner_with_type/     # NER with entity type prediction
-│   │   │   │   ├── train_clinical_ner_type.py
-│   │   │   │   ├── inference_clinical_ner_type.py
-│   │   │   │   └── concept_type_extraction.py # Extract SNOMED concept types
-│   │   │   │
-│   │   │   └── gliner/                         #Finetune GLiNER
-│   │   │       ├── gliner_trainer.py
-│   │   │       ├── eval_gliner_spanlevel.py
-│   │   │       └── eval_nervaluate_gliner.py
-│   │   │
-│   └── EDA-snomed.ipynb                    # Exploratory data analysis
-
+│   ├── data/                                # Data directory (gitignored)
+│   │   ├── snomedgraph/                     # SNOMED CT RF2 + derived files
+│   │   │   ├── SnomedCT_InternationalRF2_.../
+│   │   │   └── terms.parquet                # Extracted SNOMED terms (auto-generated)
+│   │   ├── athena/                          # OMOP vocabulary files
+│   │   ├── preprocess_data/                 # SNOMED concept mappings (auto-generated)
+│   │   ├── mimic-iv_notes_training_set.csv
+│   │   ├── mimic-iv_notes_test_set.csv
+│   │   ├── train_annotations.csv
+│   │   └── test_annotations.csv
+│   │
+│   ├── models/                              # Trained model checkpoints (gitignored)
+│   │   ├── gliner/final_model/
+│   │   ├── gatortron_lora/final_model/
+│   │   └── bioclinicalbert/
+│   │
+│   ├── results/                             # Pipeline outputs
+│   │   ├── stage1_output/
+│   │   ├── stage2_output/
+│   │   └── stage3_output/
+│   │
+│   └── scripts/
+│       ├── config.py                        # Configuration loader with validation
+│       ├── run_full_pipeline.py              # Full pipeline orchestrator
+│       │
+│       ├── stage_1/                         # Stage 1: Span Detection
+│       │   ├── run_stage1_pipeline.py       # Stage 1 orchestrator
+│       │   ├── data.py                      # SNOMED concept mapping & dataset creation
+│       │   ├── preprocess.py                # Span filtering & deduplication
+│       │   ├── clean_annotations.py         # Filter inactive SNOMED concepts
+│       │   ├── merge.py                     # Merge predictions from neural model and dictionary
+│       │   ├── evaluate_ner_stage1_predictions.py
+│       │   ├── Rule_based/
+│       │   │   ├── ahocorasick_spotter.py   # Dictionary-based span detection
+│       │   │   └── generate_blacklist.py    # Precision-based term filtering
+│       │   ├── gatortron_lora/
+│       │   │   ├── gatortron_trainer.py     # QLoRA fine-tuning
+│       │   │   └── gatortron_inference.py
+│       │   ├── Gliner/
+│       │   │   ├── gliner_trainer.py
+│       │   │   └── gliner_inference.py
+│       │   └── bioclinicalbert/
+│       │       ├── bioclinicalbert_trainer.py  # CRF-based training
+│       │       └── bioclinicalbert_inference.py
+│       │
+│       ├── stage_2/                         # Stage 2: SNOMED Concept Linking
+│       │   ├── run_stage2_pipeline.py       # Stage 2 orchestrator
+│       │   ├── extract_snomed_terms.py      # Extract terms from RF2 to parquet
+│       │   ├── krissbert_linker.py          # KRISSBERT-based linking
+│       │   ├── sapbert_linker.py            # SapBERT-based linking
+│       │   ├── index_qdrant_krissbert.py    # Build KRISSBERT vector index
+│       │   ├── index_qdrant_sapbert_meanpool.py
+│       │   └── enrich_candidates.py         # Enrich candidates with SNOMED metadata
+│       │
+│       ├── concept_id_verification_agent/   # Stage 3: LLM Verification
+│       │   ├── run_verification.py          # Stage 3 orchestrator
+│       │   ├── agent.py                     # Verification agent logic
+│       │   ├── tools.py                     # SNOMED lookup tools for the agent
+│       │   └── __init__.py
+│       │
+│       ├── evaluation.py                    # Core IoU evaluation (competition metric)
+│       ├── eval_miou.py                     # Macro IoU CLI
+│       ├── eval_a2kb.py                     # A2KB (end-to-end F1) CLI
+│       ├── eval_d2kb.py                     # D2KB (disambiguation precision) CLI
+│       ├── eval_topk.py                     # Recall@K and MRR CLI
+│       ├── evaluation_analysis.py           # Error analysis utilities
+│       ├── evaluation_scenarios.py          # What-if scenario analysis
+│       └── test_evaluation.py               # Unit tests for evaluation
 ```
 
-### 4) Run the pipeline
+---
 
-#### Load data
+## Configuration
 
-To verify that the clinical notes and annotation files can be loaded correctly:
+All paths and settings are centralized in `research/config.yaml`. The configuration loader (`research/scripts/config.py`) validates that all required files exist at startup.
+
+```yaml
+data:
+  snomed_rf2_dir: "research/data/snomedgraph/SnomedCT_InternationalRF2_..."
+  physionet:
+    train_notes: "research/data/mimic-iv_notes_training_set.csv"
+    # ... (all 4 PhysioNet files)
+  athena:
+    concept_file: "research/data/athena/CONCEPT.csv"
+    relationship_file: "research/data/athena/CONCEPT_RELATIONSHIP.csv"
+  terms_parquet: "research/data/snomedgraph/terms.parquet"
+
+models:
+  gliner: "snomedproject/snomed-gliner"              # HuggingFace model ID
+  krissbert: "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
+  gliner_local: null                                  # Optional local model override
+
+infrastructure:
+  qdrant_url: "http://localhost:6333"
+  qdrant_collection: "snomed_krissbert"
+```
+
+Helper functions in `config.py`:
+- `load_config()` - Load and validate configuration
+- `get_rf2_paths()` - Get SNOMED RF2 file paths (handles different release dates via glob)
+- `get_physionet_paths()` - Get PhysioNet dataset paths
+- `get_athena_paths()` - Get Athena/OMOP vocabulary paths
+- `get_terms_parquet_path()` - Get extracted terms parquet path
+- `get_model_config()` / `get_infrastructure_config()` - Get model and infra settings
+
+---
+
+## Running the Pipeline
+
+### Full Pipeline
 
 ```bash
-python research/scripts/load_data.py
+# Default: GatorTron (Stage 1) + KRISSBERT (Stage 2)
+python research/scripts/run_full_pipeline.py
 
+# Choose NER model for Stage 1
+python research/scripts/run_full_pipeline.py --ner-model gliner
+python research/scripts/run_full_pipeline.py --ner-model gatortron
+python research/scripts/run_full_pipeline.py --ner-model bioclinicalbert
+
+# Choose linker model for Stage 2
+python research/scripts/run_full_pipeline.py --linker-model krissbert
+python research/scripts/run_full_pipeline.py --linker-model sapbert
+
+# Combine both
+python research/scripts/run_full_pipeline.py --ner-model gliner --linker-model sapbert
+
+# With Stage 3 verification
+python research/scripts/run_full_pipeline.py --verify --verify-backend openai
+python research/scripts/run_full_pipeline.py --verify --verify-backend ollama --verify-model qwen2.5:32b-instruct-q4_K_M
+
+# Skip Stage 1 (reuse existing predictions)
+python research/scripts/run_full_pipeline.py --skip-stage1
+
+# Custom output path
+python research/scripts/run_full_pipeline.py --output path/to/output.csv
 ```
 
+### Text Mode
 
-#### SNOMED CT graph construction
-
-The SNOMED CT terminology is represented as a graph. This graph can either be
-constructed once from the RF2 release files or loaded from a previously
-serialized version.
-
-##### (One-time) Build the graph from RF2 files
-
-This step is required only once and may take several minutes.
-
-- **RF2 extraction:** The SNOMED CT RF2 download must be **unzipped/extracted**.  
-  Place the extracted folder at:
-
-  `research/data/snomedgraph/SnomedCT_InternationalRF2_PRODUCTION_20251101T120000Z/`
-
+Extract entities from arbitrary text and link to SNOMED (uses GLiNER for extraction):
 
 ```bash
-python research/scripts/load_snomed_graph.py
-```
-This will construct the graph from the RF2 files and save it to:
-
-```
-research/data/snomedgraph/full_concept_graph.gml
+python research/scripts/run_full_pipeline.py --text "Patient has chest pain and fever"
+python research/scripts/run_full_pipeline.py --text "chest pain" --linker-model sapbert
+python research/scripts/run_full_pipeline.py --text "Patient has chest pain and fever" --verify --verify-backend ollama
 ```
 
-
-#### Mention detection 
-
-##### Clinical NER
-
-The Clinical NER component is initialized from a pretrained Bio_ClinicalBERT model and further fine-tuned on the challenge dataset.
-
-(Optional) Test the data pipeline:
+### Stage 1 Only (Span Detection)
 
 ```bash
-python research/scripts/mention_detection/clinical_ner/test_data_pipeline.py
+# Default (GatorTron)
+python research/scripts/stage_1/run_stage1_pipeline.py
+
+# Choose NER model
+python research/scripts/stage_1/run_stage1_pipeline.py --ner-model gliner
+python research/scripts/stage_1/run_stage1_pipeline.py --ner-model bioclinicalbert
+
+# Text mode (GLiNER only)
+python research/scripts/stage_1/run_stage1_pipeline.py --text "Patient has chest pain and fever"
 ```
 
-Finetune the clinical NER model:
-```bash
-python research/scripts/mention_detection/clinical_ner/train_clinical_ner.py
-```
-Run inference on the test split:
+Output: `research/results/stage1_output/stage1_predictions.csv`
+
+### Stage 2 Only (Concept Linking)
 
 ```bash
-python research/scripts/mention_detection/clinical_ner/inference_clinical_ner.py --use_test_split
-```
-##### GPT-4 fine-tuning and evaluation
+# Default (KRISSBERT)
+python research/scripts/stage_2/run_stage2_pipeline.py
 
-Set the OpenAI API key as an environment variable:
+# With explicit input
+python research/scripts/stage_2/run_stage2_pipeline.py --input research/results/stage1_output/stage1_predictions.csv
 
-```bash
-export OPENAI_API_KEY="your_api_key"
-```
+# SapBERT linker
+python research/scripts/stage_2/run_stage2_pipeline.py --linker-model sapbert
 
-Prepare the fine-tuning dataset (inline format):
-```bash
-python research/scripts/mention_detection/finetuning-gpt-4/prepare_finetune_dataset.py \
-  --notes research/data/mimic-iv_notes_training_set.csv \
-  --annotations research/data/train_annotations.csv \
-  --output-dir research/data/finetune_data \
-  --format inline 
-  ```
-To generate the dataset in JSON format, use:
-```bash
-python research/scripts/mention_detection/finetuning-gpt-4/prepare_finetune_dataset.py \
-  --notes research/data/mimic-iv_notes_training_set.csv \
-  --annotations research/data/train_annotations.csv \
-  --output-dir research/data/finetune_data \
-  --format json
+# Text mode
+python research/scripts/stage_2/run_stage2_pipeline.py --text "myocardial infarction" --topk 5
 ```
 
-Run GPT-4 fine-tuning:
+Output: `research/results/stage2_output/linked_predictions.csv`
 
-For inline format:
+### Stage 3 (LLM Verification)
+
 ```bash
-python research/scripts/mention_detection/finetuning-gpt-4/finetune_openai.py run \
-  --train research/data/finetune_data/train_inline.jsonl \
-  --val research/data/finetune_data/val_inline.jsonl \
-  --model gpt-4o-mini-2024-07-18 \
-  --n-epochs 3
-```
-For JSON format:
-```bash
-python research/scripts/mention_detection/finetuning-gpt-4/finetune_openai.py run \
-  --train research/data/finetune_data/train_json.jsonl \
-  --val research/data/finetune_data/val_json.jsonl \
-  --model gpt-4o-mini-2024-07-18 \
-  --n-epochs 3
-```
+# Ollama (default, local)
+python research/scripts/concept_id_verification_agent/run_verification.py --input stage2_output.csv
 
-Evaluate the fine-tuned model on the validation set.
+# OpenAI
+python research/scripts/concept_id_verification_agent/run_verification.py --backend openai --input stage2_output.csv
 
-Replace <FINE_TUNED_MODEL_ID> with the identifier returned after fine-tuning
+# NVIDIA NIM (free API)
+python research/scripts/concept_id_verification_agent/run_verification.py --backend nvidia --input stage2_output.csv
 
-For inline format:
-```bash
-python research/scripts/mention_detection/finetuning-gpt-4/evaluate_finetuned_model.py \
-  --model <FINE_TUNED_MODEL_ID> \
-  --notes research/data/mimic-iv_notes_training_set.csv \
-  --annotations research/data/train_annotations.csv \
-  --val-ids research/data/finetune_data/val_note_ids.txt \
-  --output research/results/finetuned/val_predictions_inline.csv \
-  --chunk-size 500
-  ```
+# Verify all predictions regardless of score
+python research/scripts/concept_id_verification_agent/run_verification.py --input stage2_output.csv --verify-all
 
-  For JSON format:
-  ```bash
-  python research/scripts/mention_detection/finetuning-gpt-4/evaluate_finetuned_model.py \
-  --model <FINE_TUNED_MODEL_ID> \
-  --notes research/data/mimic-iv_notes_training_set.csv \
-  --annotations research/data/train_annotations.csv \
-  --val-ids research/data/finetune_data/val_note_ids.txt \
-  --output research/results/finetuned/val_predictions_json.csv \
-  --chunk-size 3000 \
-  --format json
-  ```
-##### Clinical NER with entity types
-Finetune the typed clinical NER model:
-
-First obtain the SNOMED concept types:
-```bash
-python research/scripts/mention_detection/clinical_ner_with_type/concept_type-extraction.py
+# Custom score threshold
+python research/scripts/concept_id_verification_agent/run_verification.py --input stage2_output.csv --score-threshold 0.98
 ```
 
-Then finetune:
+By default, Stage 3 only verifies predictions in the "uncertain zone" (0.96 <= score < 0.99).
+
+### Setup and Indexing
+
 ```bash
-python research/scripts/mention_detection/clinical_ner_with_type/train_clinical_ner_type.py
+# Full setup: start Qdrant, extract SNOMED terms, build vector index
+python research/scripts/run_full_pipeline.py --setup
+
+# Setup for a specific linker model
+python research/scripts/run_full_pipeline.py --setup --linker-model sapbert
 ```
 
-Run inference on the test split:
+This will:
+1. Check/start Qdrant via Docker
+2. Extract SNOMED terms to `terms.parquet` (if missing)
+3. Build the Qdrant vector index for the selected linker model (if missing)
+
+---
+
+## Model Options
+
+### Stage 1: NER Models
+
+| Model | Flag | Base Model | Method | Notes |
+|-------|------|------------|--------|-------|
+| **GatorTron** (default) | `--ner-model gatortron` | `UFNLP/gatortron-large` | QLoRA fine-tuning | Best overall NER performance |
+| **GLiNER** | `--ner-model gliner` | `Ihor/gliner-biomed-large-v1.0` | Full fine-tuning | Span-based extraction, also used for text mode |
+| **BioClinicalBERT** | `--ner-model bioclinicalbert` | `emilyalsentzer/Bio_ClinicalBERT` | Full fine-tuning + CRF | Token classification with CRF layer |
+
+All NER models are combined with an **Aho-Corasick dictionary spotter** that provides high-recall term matching based on SNOMED synonyms. Predictions from the NER model and dictionary are merged, with a precision-based blacklist filtering low-quality dictionary matches.
+
+
+
+### Stage 3: Verification Backends
+
+| Backend | Flag | API Key | Notes |
+|---------|------|---------|-------|
+| **Ollama** (default) | `--verify-backend ollama` | None (local) | Requires `ollama serve` running locally |
+| **OpenAI** | `--verify-backend openai` | `OPENAI_API_KEY` | GPT-4o, GPT-4o-mini, etc. |
+| **Anthropic** | `--verify-backend anthropic` | `ANTHROPIC_API_KEY` | Claude models |
+| **NVIDIA NIM** | `--verify-backend nvidia` | `NVIDIA_API_KEY` | Free API at https://build.nvidia.com |
+
+---
+
+
+
+
+### Prerequisite: Clean Annotations
+
+Before training, generate cleaned annotation files (filters out inactive SNOMED concepts):
+
 ```bash
-python research/scripts/mention_detection/clinical_ner_with_type/inference_clinical_ner_type.py
+python research/scripts/stage_1/clean_annotations.py
 ```
-##### GLiNER
-Finetune GLiNER:
+
+This produces `train_annotations_cleaned.csv` and `test_annotations_cleaned.csv`.
+
+---
+
+## Evaluation
+
+### Macro IoU (Competition Metric)
+
+The primary metric: macro-averaged character-level IoU across all SNOMED concepts.
+
 ```bash
-python research/scripts/mention_detection/Gliner/gliner_trainer.py
+python research/scripts/eval_miou.py \
+    --pred research/results/stage2_output/linked_predictions.csv \
+    --gold research/data/test_annotations.csv
+
+# With score threshold filtering
+python research/scripts/eval_miou.py \
+    --pred research/results/stage2_output/linked_predictions.csv \
+    --gold research/data/test_annotations.csv \
+    --score-threshold 0.98
+
+# Evaluate across multiple thresholds
+python research/scripts/eval_miou.py \
+    --pred research/results/stage2_output/linked_predictions.csv \
+    --gold research/data/test_annotations.csv \
+    --thresholds
 ```
-Evaluate using span level matching:
+
+### A2KB (End-to-End F1)
+
+Evaluates both span detection AND concept linking. Requires exact span match + correct concept ID for a true positive.
+
 ```bash
-python research/scripts/mention_detection/Gliner/eval_gliner_spanlevel.py \
-  --model_dir research/models/gliner_model_output/final_model \
-  --test_json research/data/gliner_data/test.json \
-  --entity_types research/data/gliner_data/entity_types.json \
-  --threshold 0.5 \
-  --device cuda \
-  --out_json research/results/gliner_model_output/span_eval_thr_0.5.json
-
+python research/scripts/eval_a2kb.py \
+    research/results/stage2_output/linked_predictions.csv \
+    research/data/test_annotations.csv
 ```
-Evaluate using nervaluate
+
+Reports micro precision/recall/F1 (corpus-level) and macro-F1 (document-level).
+
+### D2KB (Disambiguation Precision)
+
+Evaluates concept linking quality only for perfectly detected mentions (exact span match). Isolates linking performance from NER errors.
+
 ```bash
-python research/scripts/mention_detection/Gliner/eval_nervaluate_gliner.py \
-  --model_dir research/models/gliner_model_output/final_model \
-  --test_json research/data/gliner_data/test.json \
-  --entity_types research/data/gliner_data/entity_types.json \
-  --threshold 0.5 \
-  --device cuda 
-
+python research/scripts/eval_d2kb.py \
+    research/results/stage2_output/linked_predictions.csv \
+    research/data/test_annotations.csv
 ```
 
+### Top-K Recall and MRR
 
+Evaluates whether the correct concept appears in the top-K candidates (K=1, 5, 10, 20).
 
+```bash
+python research/scripts/eval_topk.py \
+    --pred research/results/stage2_output/linked_predictions.csv \
+    --gold research/data/test_annotations_cleaned.csv
+```
+
+Reports both end-to-end metrics (over all gold mentions) and linking-only metrics (conditioned on correct spans).
+
+### What-if Scenario Analysis
+
+Explores hypothetical improvements to understand performance upper bounds:
+
+```bash
+python research/scripts/evaluation_scenarios.py \
+    research/results/stage2_output/linked_predictions.csv \
+    research/data/test_annotations_cleaned.csv
+```
+
+Scenarios:
+- **Perfect linking**: What if every predicted span had the correct concept?
+- **No hallucinations**: What if all false-positive spans were removed?
+- **Both**: Combined upper bound
+
+### Stage 1 NER Evaluation
+
+Evaluates span detection quality using nervaluate (strict, exact, partial, type matching):
+
+```bash
+python research/scripts/stage_1/evaluate_ner_stage1_predictions.py \
+    --predictions research/results/stage1_output/stage1_predictions.csv \
+    --ground_truth research/data/test_annotations_cleaned.csv \
+    --notes research/data/mimic-iv_notes_test_set.csv
+```
+
+### Unit Tests
+
+```bash
+pytest research/scripts/test_evaluation.py -v
+```
