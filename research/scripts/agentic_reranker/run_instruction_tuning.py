@@ -66,6 +66,7 @@ from concept_id_verification_agent.agent import (
     DEFAULT_OPENAI_MODEL,
 )
 from agentic_reranker.agent import format_enriched_candidates
+from agentic_reranker.local_cache import LocalJsonCache, hash_key
 from agentic_reranker.prompts import load_prompt_template
 from agentic_reranker.tools import TUNING_TOOL_DEFINITIONS, get_tuning_tool_handlers
 from agentic_reranker.run_reranking import (
@@ -86,6 +87,7 @@ DEFAULT_GOLD = (
     / "test_annotations_cleaned.csv"
 )
 RESULTS_DIR = PROJECT_ROOT / "research" / "results" / "reranked"
+DEFAULT_CACHE_DIR = RESULTS_DIR / "cache" / "instruction_tuning"
 
 
 # ============================================================================
@@ -217,6 +219,7 @@ async def analyze_prediction(
     backend: LLMBackend,
     system_prompt: str,
     user_template: str,
+    cache: Optional[LocalJsonCache] = None,
 ) -> Optional[dict]:
     """Analyze a single prediction against gold and extract insight."""
     if not pair["candidates"]:
@@ -247,6 +250,22 @@ async def analyze_prediction(
         candidates_text=candidates_text,
     )
 
+    cache_key: Optional[str] = None
+    if cache is not None:
+        cache_key = hash_key(
+            {
+                "version": 1,
+                "task": "instruction_tuning_phase1",
+                "backend": backend.__class__.__name__,
+                "model": getattr(backend, "model", None),
+                "system_prompt": system_prompt,
+                "user_message": user_message,
+            }
+        )
+        cached = cache.get(cache_key)
+        if cached and isinstance(cached.get("result"), dict):
+            return cached["result"]
+
     handlers = get_tuning_tool_handlers()
     messages: list[dict] = [{"role": "user", "content": user_message}]
 
@@ -260,7 +279,7 @@ async def analyze_prediction(
         for block in content_blocks:
             if block.get("type") == "tool_use" and block["name"] == "submit_insight":
                 result = handlers.execute("submit_insight", block["input"])
-                return {
+                final_result = {
                     **result,
                     "note_id": pair["note_id"],
                     "start": pair["start"],
@@ -270,6 +289,9 @@ async def analyze_prediction(
                     "predicted_concept_id": pair["predicted_concept_id"],
                     "has_gold": pair["has_gold"],
                 }
+                if cache is not None and cache_key is not None:
+                    cache.set(cache_key, {"result": final_result})
+                return final_result
 
         # Prompt to call tool
         if stop_reason == "end_turn":
@@ -287,6 +309,7 @@ async def run_phase1(
     backend: LLMBackend,
     concurrency: int = 10,
     prompts_dir: Optional[Path] = None,
+    cache: Optional[LocalJsonCache] = None,
 ) -> list[dict]:
     """Run Phase 1: analyze all predictions in parallel."""
     system_prompt = load_prompt_template("tuning_system_prompt", prompts_dir=prompts_dir)
@@ -299,7 +322,9 @@ async def run_phase1(
     async def analyze_with_semaphore(pair: dict) -> Optional[dict]:
         nonlocal completed
         async with semaphore:
-            result = await analyze_prediction(pair, backend, system_prompt, user_template)
+            result = await analyze_prediction(
+                pair, backend, system_prompt, user_template, cache=cache
+            )
             completed += 1
             if completed % 10 == 0:
                 print(f"  Phase 1 progress: {completed}/{len(pairs)}", end="\r")
@@ -325,6 +350,7 @@ async def run_phase2(
     insights: list[dict],
     backend: LLMBackend,
     prompts_dir: Optional[Path] = None,
+    cache: Optional[LocalJsonCache] = None,
 ) -> dict:
     """Run Phase 2: aggregate insights into consolidated policies."""
     agg_template = load_prompt_template("tuning_aggregation_prompt", prompts_dir=prompts_dir)
@@ -346,6 +372,21 @@ async def run_phase2(
         insights_text=insights_text,
     )
 
+    cache_key: Optional[str] = None
+    if cache is not None:
+        cache_key = hash_key(
+            {
+                "version": 1,
+                "task": "instruction_tuning_phase2",
+                "backend": backend.__class__.__name__,
+                "model": getattr(backend, "model", None),
+                "user_message": user_message,
+            }
+        )
+        cached = cache.get(cache_key)
+        if cached and isinstance(cached.get("result"), dict):
+            return cached["result"]
+
     messages: list[dict] = [{"role": "user", "content": user_message}]
 
     stop_reason, content_blocks = await backend.chat(
@@ -361,20 +402,29 @@ async def run_phase2(
             # Try to extract JSON
             if text.startswith("{"):
                 try:
-                    return json.loads(text)
+                    parsed = json.loads(text)
+                    if cache is not None and cache_key is not None:
+                        cache.set(cache_key, {"result": parsed})
+                    return parsed
                 except json.JSONDecodeError:
                     pass
             # Try to find JSON in code block
             if "```json" in text:
                 json_str = text.split("```json")[1].split("```")[0].strip()
                 try:
-                    return json.loads(json_str)
+                    parsed = json.loads(json_str)
+                    if cache is not None and cache_key is not None:
+                        cache.set(cache_key, {"result": parsed})
+                    return parsed
                 except json.JSONDecodeError:
                     pass
             if "```" in text:
                 json_str = text.split("```")[1].split("```")[0].strip()
                 try:
-                    return json.loads(json_str)
+                    parsed = json.loads(json_str)
+                    if cache is not None and cache_key is not None:
+                        cache.set(cache_key, {"result": parsed})
+                    return parsed
                 except json.JSONDecodeError:
                     pass
 
@@ -399,6 +449,7 @@ async def run_instruction_tuning(
     output_policies: Optional[Path] = None,
     prompts_dir: Optional[Path] = None,
     seed: int = 42,
+    cache_dir: Optional[Path] = DEFAULT_CACHE_DIR,
 ) -> dict:
     """Run the full instruction tuning pipeline."""
     print("=" * 70)
@@ -408,6 +459,8 @@ async def run_instruction_tuning(
     print(f"  Sample size: {n}")
     print(f"  Backend: {backend_name}, Model: {model or 'default'}")
     print(f"  Concurrency: {concurrency}")
+    if cache_dir:
+        print(f"  Cache dir: {cache_dir}")
     print("=" * 70)
 
     # Initialize backend
@@ -434,6 +487,10 @@ async def run_instruction_tuning(
 
     print(f"  Using model: {resolved_model}")
 
+    cache: Optional[LocalJsonCache] = None
+    if cache_dir is not None:
+        cache = LocalJsonCache(cache_dir)
+
     # Load data
     print("\nLoading prediction-gold pairs...")
     pairs = load_prediction_gold_pairs(predictions_path, gold_path, n=n, seed=seed)
@@ -446,7 +503,13 @@ async def run_instruction_tuning(
     # Phase 1
     print("\n--- Phase 1: Per-prediction analysis ---")
     start_time = time.time()
-    insights = await run_phase1(pairs, backend, concurrency=concurrency, prompts_dir=prompts_dir)
+    insights = await run_phase1(
+        pairs,
+        backend,
+        concurrency=concurrency,
+        prompts_dir=prompts_dir,
+        cache=cache,
+    )
     phase1_time = time.time() - start_time
     print(f"  Phase 1 time: {phase1_time:.1f}s ({phase1_time/len(pairs):.1f}s/prediction)")
 
@@ -468,7 +531,12 @@ async def run_instruction_tuning(
     # Phase 2
     print("\n--- Phase 2: Aggregation ---")
     start_time = time.time()
-    policies = await run_phase2(insights, backend, prompts_dir=prompts_dir)
+    policies = await run_phase2(
+        insights,
+        backend,
+        prompts_dir=prompts_dir,
+        cache=cache,
+    )
     phase2_time = time.time() - start_time
     print(f"  Phase 2 time: {phase2_time:.1f}s")
     print(f"  Policies extracted: {len(policies.get('policies', []))}")
@@ -530,6 +598,17 @@ def main():
         "--prompts-dir", type=Path, default=None,
         help="Override prompt templates directory",
     )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=DEFAULT_CACHE_DIR,
+        help="Local cache directory for phase outputs (set --no-cache to disable)",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Disable local file cache",
+    )
     args = parser.parse_args()
 
     asyncio.run(run_instruction_tuning(
@@ -544,6 +623,7 @@ def main():
         output_policies=args.output_policies,
         prompts_dir=args.prompts_dir,
         seed=args.seed,
+        cache_dir=None if args.no_cache else args.cache_dir,
     ))
 
 

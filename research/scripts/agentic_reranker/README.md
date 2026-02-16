@@ -64,6 +64,7 @@ agentic_reranker/
 ├── config.py                # RerankerConfig dataclass
 ├── agent.py                 # RerankingAgent, data classes, system prompt, LLM backends
 ├── tools.py                 # submit_reranking tool definition and handlers
+├── local_cache.py           # Simple local JSON cache utility
 ├── guidelines.py            # Load annotation guidelines for system prompt
 ├── prompts.py               # Prompt template loader
 ├── prompts/                 # Prompt templates (system/user/tuning)
@@ -93,6 +94,8 @@ agentic_reranker/
 | `prompts_dir` | `None` | Override prompt templates directory |
 | `policies_path` | `None` | Path to instruction-tuned policies JSON |
 | `autosave_interval` | `100` | Checkpoint frequency |
+| `enable_cache` | `False` | Enable local file-backed cache for reranking outputs |
+| `cache_dir` | `None` | Override cache directory |
 
 **Model resolution order**: explicit `model` > `ANTHROPIC_MODEL` env var > backend default.
 
@@ -201,7 +204,19 @@ python research/scripts/agentic_reranker/run_instruction_tuning.py \
     --n 200 --backend anthropic --concurrency 10 \
     --output-insights research/results/reranked/tuning_insights_raw.jsonl \
     --output-policies research/results/reranked/tuning_policies.json
+
+# Disable cache for a fully fresh run
+python research/scripts/agentic_reranker/run_instruction_tuning.py \
+    --n 200 --backend anthropic --no-cache
 ```
+
+## Local Caching
+
+Local cache is enabled by default in the CLI runners (`run_reranking.py`, `run_experiment.py`, `run_sdk_experiment.py`, `run_instruction_tuning.py`) to avoid repeating identical model calls.
+
+- Reranking cache: `research/results/reranked/cache/rerank`
+- Instruction tuning cache: `research/results/reranked/cache/instruction_tuning`
+- Disable tuning cache with `--no-cache`
 
 ## Output Format
 

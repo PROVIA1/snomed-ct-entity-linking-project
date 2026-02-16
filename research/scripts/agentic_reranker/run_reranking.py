@@ -602,6 +602,7 @@ def main() -> None:
         prompts_dir=args.prompts_dir,
         policies_path=args.policies,
         autosave_interval=args.autosave_interval if args.autosave_interval > 0 else 100,
+        enable_cache=True,
     )
 
     # Batch mode

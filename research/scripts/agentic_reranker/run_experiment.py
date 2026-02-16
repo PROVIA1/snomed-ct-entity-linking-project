@@ -266,6 +266,7 @@ async def run_experiment(
         max_tokens=max_tokens,
         thinking_budget=thinking_budget,
         policies_path=policies_path,
+        enable_cache=True,
     )
     agent = RerankingAgent(config=config)
     print(f"  Resolved model: {agent.model}")

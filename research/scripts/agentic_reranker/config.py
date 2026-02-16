@@ -61,6 +61,12 @@ class RerankerConfig:
     autosave_interval: int = 100
     """Checkpoint frequency (save every N rerankings)."""
 
+    enable_cache: bool = False
+    """Enable local file-backed cache for reranking outputs."""
+
+    cache_dir: Optional[Path] = None
+    """Override cache directory (defaults to research/results/reranked/cache/rerank)."""
+
     def resolve_model(self, backend_default: str) -> str:
         """Resolve the model name with fallback chain.
 

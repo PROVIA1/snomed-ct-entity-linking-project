@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 import sys
@@ -33,6 +33,7 @@ from pathlib import Path
 # Add parent directory to path for imports
 SCRIPTS_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
+PROJECT_ROOT = SCRIPTS_DIR.parent.parent
 
 from concept_id_verification_agent.agent import (
     LLMBackend,
@@ -54,6 +55,7 @@ from .config import RerankerConfig
 from .tools import RERANKING_TOOL_DEFINITIONS, get_reranking_tool_handlers
 from .guidelines import load_annotation_guidelines
 from .prompts import load_prompt_template
+from .local_cache import LocalJsonCache, hash_key
 
 
 # ============================================================================
@@ -340,6 +342,13 @@ class RerankingAgent:
             prompts_dir=self.config.prompts_dir,
         )
 
+        self.cache: Optional[LocalJsonCache] = None
+        if self.config.enable_cache:
+            cache_root = self.config.cache_dir or (
+                PROJECT_ROOT / "research" / "results" / "reranked" / "cache" / "rerank"
+            )
+            self.cache = LocalJsonCache(cache_root)
+
     def rerank_sync(self, input_data: RerankingInput) -> RerankingResult:
         """Synchronous reranking (for simple use cases)."""
         return asyncio.run(self.rerank(input_data))
@@ -349,9 +358,47 @@ class RerankingAgent:
 
         Routes to SDK-based or API-based reranking depending on config.backend.
         """
+        cache_key: Optional[str] = None
+        if self.cache is not None:
+            cache_key = self._build_cache_key(input_data)
+            cached = self.cache.get(cache_key)
+            if cached and isinstance(cached.get("result"), dict):
+                cached_result = _result_from_cache_payload(cached["result"])
+                if cached_result is not None:
+                    return cached_result
+
         if self.use_sdk:
-            return await self._rerank_with_sdk(input_data)
-        return await self._rerank_with_api(input_data)
+            result = await self._rerank_with_sdk(input_data)
+        else:
+            result = await self._rerank_with_api(input_data)
+
+        if self.cache is not None and cache_key is not None:
+            self.cache.set(cache_key, {"result": asdict(result)})
+        return result
+
+    def _build_cache_key(self, input_data: RerankingInput) -> str:
+        """Build deterministic cache key for a reranking request."""
+        payload = {
+            "version": 1,
+            "backend": self.config.backend,
+            "model": self.model,
+            "max_turns": self.config.max_turns,
+            "max_tokens": self.config.max_tokens,
+            "thinking_budget": self.config.thinking_budget,
+            "system_prompt": self.system_prompt,
+            "user_prompt_template": self._user_prompt_template,
+            "input": {
+                "mention": input_data.mention,
+                "note_id": input_data.note_id,
+                "note_text": input_data.note_text,
+                "start": input_data.start,
+                "end": input_data.end,
+                "entity_type": input_data.entity_type,
+                "top_k": input_data.top_k,
+                "candidates": input_data.candidates[: input_data.top_k],
+            },
+        }
+        return hash_key(payload)
 
     async def _rerank_with_sdk(self, input_data: RerankingInput) -> RerankingResult:
         """Rerank using Claude Code SDK (local subscription, no API key).
@@ -846,3 +893,24 @@ def _validate_ranking(
             ranked_ids.append(oid)
 
     return ranked_ids
+
+
+def _result_from_cache_payload(payload: dict[str, Any]) -> Optional[RerankingResult]:
+    """Parse cached payload into RerankingResult; return None if malformed."""
+    try:
+        return RerankingResult(
+            ranked_concept_ids=list(payload.get("ranked_concept_ids", [])),
+            confidence=payload.get("confidence"),
+            reasoning=payload.get("reasoning"),
+            turns_used=int(payload.get("turns_used", 0)),
+            tools_called=list(payload.get("tools_called", [])),
+            original_top1=payload.get("original_top1"),
+            reranked_top1=payload.get("reranked_top1"),
+            changed=bool(payload.get("changed", False)),
+            action=str(payload.get("action", "rerank")),
+            dropped=bool(payload.get("dropped", False)),
+            drop_reason=payload.get("drop_reason"),
+            modified_span=payload.get("modified_span"),
+        )
+    except (TypeError, ValueError):
+        return None
