@@ -37,3 +37,4 @@ error_analysis/
 temp_data.zip
 temp_extract/
 .env.local
+relevant-codebases/
