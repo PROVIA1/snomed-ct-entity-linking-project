@@ -359,19 +359,6 @@ This will:
 
 ---
 
-
-
-
-### Prerequisite: Clean Annotations
-
-Before training, generate cleaned annotation files (filters out inactive SNOMED concepts):
-
-```bash
-python research/scripts/stage_1/clean_annotations.py
-```
-
-This produces `train_annotations_cleaned.csv` and `test_annotations_cleaned.csv`.
-
 ---
 
 ## Evaluation
