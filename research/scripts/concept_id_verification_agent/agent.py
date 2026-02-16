@@ -305,9 +305,17 @@ class LLMBackend(ABC):
 class AnthropicBackend(LLMBackend):
     """Anthropic Claude backend."""
 
-    def __init__(self, model: str, api_key: Optional[str] = None):
+    def __init__(
+        self,
+        model: str,
+        api_key: Optional[str] = None,
+        max_tokens: int = 2048,
+        thinking_budget: int = 0,
+    ):
         import anthropic
         self.model = model
+        self.max_tokens = max_tokens
+        self.thinking_budget = thinking_budget
         self.client = anthropic.AsyncAnthropic(api_key=api_key)
 
     async def chat(
@@ -316,18 +324,29 @@ class AnthropicBackend(LLMBackend):
         tools: list[dict],
         system: str
     ) -> tuple[str, list[dict]]:
-        response = await self.client.messages.create(
+        kwargs: dict[str, Any] = dict(
             model=self.model,
-            max_tokens=2048,
+            max_tokens=self.max_tokens,
             system=system,
             tools=tools,
-            messages=messages
+            messages=messages,
         )
+
+        # Extended thinking: enable when budget > 0
+        if self.thinking_budget > 0:
+            kwargs["thinking"] = {
+                "type": "enabled",
+                "budget_tokens": self.thinking_budget,
+            }
+
+        response = await self.client.messages.create(**kwargs)
 
         # Convert to common format
         content_blocks = []
         for block in response.content:
-            if block.type == "text":
+            if block.type == "thinking":
+                content_blocks.append({"type": "thinking", "thinking": block.thinking})
+            elif block.type == "text":
                 content_blocks.append({"type": "text", "text": block.text})
             elif block.type == "tool_use":
                 content_blocks.append({

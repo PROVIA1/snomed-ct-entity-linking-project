@@ -407,4 +407,4 @@ python research/scripts/eval_topk.py \
 ```
 
 Reports both end-to-end metrics (over all gold mentions) and linking-only metrics (conditioned on correct spans).
-
+Reports both end-to-end metrics (over all gold mentions) and linking-only metrics (conditioned on correct spans).

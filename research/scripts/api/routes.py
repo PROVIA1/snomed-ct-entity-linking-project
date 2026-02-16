@@ -10,11 +10,17 @@ from .models import (
     ExtractionResponse,
     ExtractedEntity,
     HealthResponse,
+    HierarchyResponse,
     SnomedCandidate,
 )
 from .pipeline_service import (
     PipelineNotInitializedError,
     pipeline_service,
+)
+from .graph_service import (
+    GraphNotInitializedError,
+    ConceptNotFoundError,
+    graph_service,
 )
 
 router = APIRouter()
@@ -122,3 +128,37 @@ async def readiness_check() -> HealthResponse:
         models_loaded=True,
         version="1.0.0",
     )
+
+
+@router.get(
+    "/api/v1/concepts/{concept_id}/hierarchy",
+    response_model=HierarchyResponse,
+    summary="Get SNOMED concept hierarchy",
+    description="Get parents, children, and relationships for a SNOMED CT concept.",
+)
+async def get_concept_hierarchy(concept_id: str) -> HierarchyResponse:
+    """
+    Get hierarchy information for a SNOMED CT concept.
+
+    Returns parents (is-a going up), children (is-a going down),
+    and attribute relationships (finding site, etc.).
+    """
+    try:
+        hierarchy = graph_service.get_hierarchy(concept_id)
+    except GraphNotInitializedError:
+        raise HTTPException(
+            status_code=503,
+            detail="SNOMED graph not loaded. Service is starting up.",
+        )
+    except ConceptNotFoundError as e:
+        raise HTTPException(
+            status_code=404,
+            detail=str(e),
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Graph query error: {str(e)}",
+        )
+
+    return HierarchyResponse(**hierarchy)

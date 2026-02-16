@@ -28,10 +28,14 @@ from config import load_config, get_rf2_paths, get_terms_parquet_path, get_infra
 _config = None
 
 def _get_config():
-    """Get or load the config."""
+    """Get or load the config.
+
+    Uses validate=False so tools fail gracefully per-call when data
+    files are missing, rather than crashing the whole process.
+    """
     global _config
     if _config is None:
-        _config = load_config()
+        _config = load_config(validate=False)
     return _config
 
 # ============================================================================

@@ -71,6 +71,17 @@ from config import (
     get_model_config,
     get_infrastructure_config,
 )
+from typing import Optional
+
+# For optional evaluation report generation
+try:
+    from research.scripts.evaluation.report_utils import (
+        load_concept_names as _load_concept_names,
+        generate_html_report as _generate_html_report,
+    )
+except Exception:
+    _load_concept_names = None
+    _generate_html_report = None
 
 # Load configuration (validates all required data files)
 config = load_config()
@@ -408,7 +419,12 @@ def run_text_mode(text: str, topk: int = 10, auto_setup: bool = True, gliner_mod
     # Import GLiNER
     from gliner import GLiNER
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if torch.cuda.is_available():
+        device = "cuda"
+    elif torch.backends.mps.is_available():
+        device = "mps"
+    else:
+        device = "cpu"
     print(f"Device: {device}")
     print(f"Loading GLiNER model: {model_id}")
 
@@ -664,6 +680,24 @@ def main():
         default=5,
         help="Max concurrent API calls for Stage 3 (default: 5)"
     )
+    # Evaluation report options
+    parser.add_argument(
+        "--eval-report",
+        action="store_true",
+        help="Generate evaluation HTML report after Stage 2 (default: off)",
+    )
+    parser.add_argument(
+        "--eval-dataset",
+        choices=["test", "train"],
+        default="test",
+        help="Dataset to evaluate against when generating report (default: test)",
+    )
+    parser.add_argument(
+        "--eval-output",
+        type=Path,
+        default=PROJECT_ROOT / "research" / "results" / "eval_report.html",
+        help="Evaluation report output HTML path",
+    )
     args = parser.parse_args()
 
     linker_model = args.linker_model
@@ -771,10 +805,54 @@ def main():
     print("="*70)
     print(f"\nOutput: {output_path}")
 
+    # Optional: Evaluation report
+    if args.eval_report:
+        print_header("EVALUATION REPORT")
+        if _load_concept_names is None or _generate_html_report is None:
+            print("Evaluation utilities not available. Skipping report generation.")
+            return
+
+        try:
+            ds = args.eval_dataset
+            notes_path = Path(config["data"]["physionet"][f"{ds}_notes"]).resolve()
+            gt_path = Path(config["data"]["physionet"][f"{ds}_annotations"]).resolve()
+            terms_path = get_terms_parquet_path(config)
+
+            if not notes_path.exists() or not gt_path.exists():
+                print("One or more evaluation inputs not found. Skipping report.")
+                print(f"  Notes: {notes_path}")
+                print(f"  Ground truth: {gt_path}")
+                return
+
+            import pandas as pd
+            pred_df = pd.read_csv(output_path)
+            gt_df = pd.read_csv(gt_path)
+            notes_df = pd.read_csv(notes_path)
+
+            # Filter GT to notes present in predictions
+            pred_note_ids = set(pred_df["note_id"].astype(str).unique())
+            gt_df = gt_df[gt_df["note_id"].astype(str).isin(pred_note_ids)]
+
+            concept_names = {}
+            if terms_path.exists():
+                concept_names = _load_concept_names(str(terms_path))
+
+            report_path = _generate_html_report(
+                pred_df=pred_df,
+                gt_df=gt_df,
+                notes_df=notes_df,
+                metrics={},
+                output_path=args.eval_output,
+                title=f"SNOMED CT Entity Linking Evaluation Report ({ds})",
+                concept_names=concept_names,
+            )
+            print(f"Evaluation report saved to: {report_path}")
+        except Exception as e:
+            print(f"Failed to generate evaluation report: {e}")
+
 
 if __name__ == "__main__":
     main()
 
 
 # python research/scripts/run_full_pipeline.py --text "Patient has chest pain and fever, heartache and muscle pain"
-

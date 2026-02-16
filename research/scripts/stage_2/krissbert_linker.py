@@ -734,8 +734,14 @@ def main():
     valid_mentions = df["mention"].notna().sum()
     print(f"Extracted {valid_mentions:,} mentions from notes")
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"\nDevice: {device}")
+    # Device selection: prefer CUDA, then MPS (Apple Silicon), then CPU
+    if torch.cuda.is_available():
+        device = "cuda"
+    elif torch.backends.mps.is_available():
+        device = "mps"
+    else:
+        device = "cpu"
+    print(f"Device: {device}")
     print(f"Loading model: {MODEL_NAME}")
 
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)

@@ -145,9 +145,9 @@ def get_rf2_paths(config: dict) -> dict:
     def_files = list(term_dir.glob("sct2_TextDefinition_Snapshot-en_INT_*.txt"))
 
     if not rel_files:
-        sys.exit(f"ERROR: Relationship file not found in {term_dir}")
+        raise FileNotFoundError(f"Relationship file not found in {term_dir}")
     if not desc_files:
-        sys.exit(f"ERROR: Description file not found in {term_dir}")
+        raise FileNotFoundError(f"Description file not found in {term_dir}")
 
     return {
         "relationship": rel_files[0],
