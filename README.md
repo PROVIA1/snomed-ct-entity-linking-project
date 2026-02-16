@@ -138,20 +138,6 @@ data:
   terms_parquet: "research/data/snomedgraph/terms.parquet"
 ```
 
-The pipeline validates all paths at startup and exits with clear errors if any file is missing.
-
-### 3) Run the pipeline
-
-```bash
-# One-time setup: start Qdrant, extract terms, build vector index
-python research/scripts/run_full_pipeline.py --setup
-
-# Run full pipeline (Stage 1 + Stage 2)
-python research/scripts/run_full_pipeline.py
-
-# Quick test with text input
-python research/scripts/run_full_pipeline.py --text "Patient has chest pain and fever"
-```
 
 ---
 
@@ -215,8 +201,7 @@ snomed-ct-entity-linking-project/
 │       │   ├── krissbert_linker.py          # KRISSBERT-based linking
 │       │   ├── sapbert_linker.py            # SapBERT-based linking
 │       │   ├── index_qdrant_krissbert.py    # Build KRISSBERT vector index
-│       │   ├── index_qdrant_sapbert_meanpool.py
-│       │   └── enrich_candidates.py         # Enrich candidates with SNOMED metadata
+│       │   └── index_qdrant_sapbert_meanpool.py
 │       │
 │       ├── concept_id_verification_agent/   # Stage 3: LLM Verification
 │       │   ├── run_verification.py          # Stage 3 orchestrator
@@ -236,40 +221,6 @@ snomed-ct-entity-linking-project/
 
 ---
 
-## Configuration
-
-All paths and settings are centralized in `research/config.yaml`. The configuration loader (`research/scripts/config.py`) validates that all required files exist at startup.
-
-```yaml
-data:
-  snomed_rf2_dir: "research/data/snomedgraph/SnomedCT_InternationalRF2_..."
-  physionet:
-    train_notes: "research/data/mimic-iv_notes_training_set.csv"
-    # ... (all 4 PhysioNet files)
-  athena:
-    concept_file: "research/data/athena/CONCEPT.csv"
-    relationship_file: "research/data/athena/CONCEPT_RELATIONSHIP.csv"
-  terms_parquet: "research/data/snomedgraph/terms.parquet"
-
-models:
-  gliner: "snomedproject/snomed-gliner"              # HuggingFace model ID
-  krissbert: "microsoft/BiomedNLP-KRISSBERT-PubMed-UMLS-EL"
-  gliner_local: null                                  # Optional local model override
-
-infrastructure:
-  qdrant_url: "http://localhost:6333"
-  qdrant_collection: "snomed_krissbert"
-```
-
-Helper functions in `config.py`:
-- `load_config()` - Load and validate configuration
-- `get_rf2_paths()` - Get SNOMED RF2 file paths (handles different release dates via glob)
-- `get_physionet_paths()` - Get PhysioNet dataset paths
-- `get_athena_paths()` - Get Athena/OMOP vocabulary paths
-- `get_terms_parquet_path()` - Get extracted terms parquet path
-- `get_model_config()` / `get_infrastructure_config()` - Get model and infra settings
-
----
 
 ## Running the Pipeline
 
@@ -390,11 +341,10 @@ This will:
 
 | Model | Flag | Base Model | Method | Notes |
 |-------|------|------------|--------|-------|
-| **GatorTron** (default) | `--ner-model gatortron` | `UFNLP/gatortron-large` | QLoRA fine-tuning | Best overall NER performance |
-| **GLiNER** | `--ner-model gliner` | `Ihor/gliner-biomed-large-v1.0` | Full fine-tuning | Span-based extraction, also used for text mode |
+| **GatorTron** (default) | `--ner-model gatortron` | `UFNLP/gatortron-large` | QLoRA fine-tuning | Our best overall NER performance |
+| **GLiNER** | `--ner-model gliner` | `Ihor/gliner-biomed-large-v1.0` | Full fine-tuning | Span-based extraction|
 | **BioClinicalBERT** | `--ner-model bioclinicalbert` | `emilyalsentzer/Bio_ClinicalBERT` | Full fine-tuning + CRF | Token classification with CRF layer |
 
-All NER models are combined with an **Aho-Corasick dictionary spotter** that provides high-recall term matching based on SNOMED synonyms. Predictions from the NER model and dictionary are merged, with a precision-based blacklist filtering low-quality dictionary matches.
 
 
 
@@ -426,6 +376,17 @@ This produces `train_annotations_cleaned.csv` and `test_annotations_cleaned.csv`
 
 ## Evaluation
 
+### Stage 1 NER Evaluation
+
+Evaluates span detection quality using nervaluate (strict, exact, partial, type matching):
+
+```bash
+python research/scripts/stage_1/evaluate_ner_stage1_predictions.py \
+    --predictions research/results/stage1_output/stage1_predictions.csv \
+    --ground_truth research/data/test_annotations_cleaned.csv \
+    --notes research/data/mimic-iv_notes_test_set.csv
+```
+
 ### Macro IoU (Competition Metric)
 
 The primary metric: macro-averaged character-level IoU across all SNOMED concepts.
@@ -448,28 +409,6 @@ python research/scripts/eval_miou.py \
     --thresholds
 ```
 
-### A2KB (End-to-End F1)
-
-Evaluates both span detection AND concept linking. Requires exact span match + correct concept ID for a true positive.
-
-```bash
-python research/scripts/eval_a2kb.py \
-    research/results/stage2_output/linked_predictions.csv \
-    research/data/test_annotations.csv
-```
-
-Reports micro precision/recall/F1 (corpus-level) and macro-F1 (document-level).
-
-### D2KB (Disambiguation Precision)
-
-Evaluates concept linking quality only for perfectly detected mentions (exact span match). Isolates linking performance from NER errors.
-
-```bash
-python research/scripts/eval_d2kb.py \
-    research/results/stage2_output/linked_predictions.csv \
-    research/data/test_annotations.csv
-```
-
 ### Top-K Recall and MRR
 
 Evaluates whether the correct concept appears in the top-K candidates (K=1, 5, 10, 20).
@@ -482,34 +421,3 @@ python research/scripts/eval_topk.py \
 
 Reports both end-to-end metrics (over all gold mentions) and linking-only metrics (conditioned on correct spans).
 
-### What-if Scenario Analysis
-
-Explores hypothetical improvements to understand performance upper bounds:
-
-```bash
-python research/scripts/evaluation_scenarios.py \
-    research/results/stage2_output/linked_predictions.csv \
-    research/data/test_annotations_cleaned.csv
-```
-
-Scenarios:
-- **Perfect linking**: What if every predicted span had the correct concept?
-- **No hallucinations**: What if all false-positive spans were removed?
-- **Both**: Combined upper bound
-
-### Stage 1 NER Evaluation
-
-Evaluates span detection quality using nervaluate (strict, exact, partial, type matching):
-
-```bash
-python research/scripts/stage_1/evaluate_ner_stage1_predictions.py \
-    --predictions research/results/stage1_output/stage1_predictions.csv \
-    --ground_truth research/data/test_annotations_cleaned.csv \
-    --notes research/data/mimic-iv_notes_test_set.csv
-```
-
-### Unit Tests
-
-```bash
-pytest research/scripts/test_evaluation.py -v
-```
