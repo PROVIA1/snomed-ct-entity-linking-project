@@ -169,13 +169,6 @@ export function SettingsBar({
         )}
       </div>
 
-      {/* Legend */}
-      <div className="flex items-center gap-2 ml-auto text-xs">
-        <span className="px-2 py-1 rounded bg-blue-50 border border-blue-200 text-blue-700">Finding</span>
-        <span className="px-2 py-1 rounded bg-purple-50 border border-purple-200 text-purple-700">Body</span>
-        <span className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700">Procedure</span>
-      </div>
-
       {/* Click outside handler */}
       {(showSettings || showExamples) && (
         <div

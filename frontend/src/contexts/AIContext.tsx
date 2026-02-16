@@ -1,4 +1,6 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
+import { AnalysisResult, LinkedEntity } from '../types';
+import { analyzeEntity } from '../services/azureOpenAI';
 
 export interface AISettings {
   endpoint: string;
@@ -8,12 +10,31 @@ export interface AISettings {
   isConfigured: boolean;
 }
 
+interface BatchAnalysisState {
+  isRunning: boolean;
+  completed: number;
+  total: number;
+}
+
 interface AIContextType {
   settings: AISettings;
   updateSettings: (settings: Partial<AISettings>) => void;
   isModalOpen: boolean;
   openModal: () => void;
   closeModal: () => void;
+  // Analysis cache by entityKey
+  analysisCache: Record<string, AnalysisResult>;
+  cacheAnalysis: (entityKey: string, result: AnalysisResult) => void;
+  getAnalysis: (entityKey: string) => AnalysisResult | null;
+  clearAnalysisCache: () => void;
+  // Batch analysis
+  batchAnalysis: BatchAnalysisState;
+  analyzeAllEntities: (
+    entities: LinkedEntity[],
+    noteText: string,
+    getEntityKey: (entity: LinkedEntity) => string
+  ) => Promise<void>;
+  cancelBatchAnalysis: () => void;
 }
 
 const AIContext = createContext<AIContextType | null>(null);
@@ -47,6 +68,13 @@ export function AIProvider({ children }: { children: ReactNode }) {
   });
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [analysisCache, setAnalysisCache] = useState<Record<string, AnalysisResult>>({});
+  const [batchAnalysis, setBatchAnalysis] = useState<BatchAnalysisState>({
+    isRunning: false,
+    completed: 0,
+    total: 0,
+  });
+  const cancelBatchRef = useRef(false);
 
   // Save to localStorage when settings change
   useEffect(() => {
@@ -61,6 +89,82 @@ export function AIProvider({ children }: { children: ReactNode }) {
     });
   };
 
+  const cacheAnalysis = (entityKey: string, result: AnalysisResult) => {
+    setAnalysisCache(prev => ({ ...prev, [entityKey]: result }));
+  };
+
+  const getAnalysis = (entityKey: string): AnalysisResult | null => {
+    return analysisCache[entityKey] || null;
+  };
+
+  const clearAnalysisCache = () => {
+    setAnalysisCache({});
+  };
+
+  const cancelBatchAnalysis = useCallback(() => {
+    cancelBatchRef.current = true;
+  }, []);
+
+  const analyzeAllEntities = useCallback(async (
+    entities: LinkedEntity[],
+    noteText: string,
+    getEntityKey: (entity: LinkedEntity) => string
+  ) => {
+    // Filter out already analyzed entities
+    const toAnalyze = entities.filter(e => !analysisCache[getEntityKey(e)]);
+
+    if (toAnalyze.length === 0) return;
+
+    cancelBatchRef.current = false;
+    setBatchAnalysis({
+      isRunning: true,
+      completed: 0,
+      total: toAnalyze.length,
+    });
+
+    for (let i = 0; i < toAnalyze.length; i++) {
+      // Check for cancellation (using ref for immediate response)
+      if (cancelBatchRef.current) {
+        break;
+      }
+
+      const entity = toAnalyze[i];
+      const entityKey = getEntityKey(entity);
+
+      try {
+        const result = await analyzeEntity({
+          entity,
+          noteText,
+          settings,
+        });
+
+        setAnalysisCache(prev => ({ ...prev, [entityKey]: result }));
+      } catch (err) {
+        // Store error in cache
+        setAnalysisCache(prev => ({
+          ...prev,
+          [entityKey]: {
+            verdict: 'uncertain',
+            recommendedConceptId: null,
+            reasoning: '',
+            keyFactors: [],
+            error: err instanceof Error ? err.message : 'Analysis failed',
+          },
+        }));
+      }
+
+      setBatchAnalysis(prev => ({
+        ...prev,
+        completed: i + 1,
+      }));
+    }
+
+    setBatchAnalysis(prev => ({
+      ...prev,
+      isRunning: false,
+    }));
+  }, [settings, analysisCache]);
+
   return (
     <AIContext.Provider
       value={{
@@ -69,6 +173,13 @@ export function AIProvider({ children }: { children: ReactNode }) {
         isModalOpen,
         openModal: () => setIsModalOpen(true),
         closeModal: () => setIsModalOpen(false),
+        analysisCache,
+        cacheAnalysis,
+        getAnalysis,
+        clearAnalysisCache,
+        batchAnalysis,
+        analyzeAllEntities,
+        cancelBatchAnalysis,
       }}
     >
       {children}

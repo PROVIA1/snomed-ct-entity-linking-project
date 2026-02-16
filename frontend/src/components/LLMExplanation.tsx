@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Sparkles, ChevronDown, ChevronUp, Loader2, AlertCircle, CheckCircle, HelpCircle, AlertTriangle, Settings, ThumbsUp } from 'lucide-react';
 import { LinkedEntity, ExplanationVerdict } from '../types';
 import { useAI } from '../contexts/AIContext';
-import { analyzeEntity, AnalysisResult } from '../services/azureOpenAI';
+import { analyzeEntity } from '../services/azureOpenAI';
 
 interface LLMExplanationProps {
   entity: LinkedEntity;
@@ -54,20 +54,15 @@ function VerdictBadge({ verdict }: { verdict: ExplanationVerdict }) {
 }
 
 export function LLMExplanationPanel({ entity, noteText, entityKey, onSelectConcept }: LLMExplanationProps) {
-  const { settings, openModal } = useAI();
-  const [explanation, setExplanation] = useState<AnalysisResult | null>(null);
+  const { settings, openModal, getAnalysis, cacheAnalysis } = useAI();
   const [isLoading, setIsLoading] = useState(false);
   const [isExpanded, setIsExpanded] = useState(true);
 
-  // Reset explanation when switching to a different mention
-  useEffect(() => {
-    setExplanation(null);
-    setIsLoading(false);
-  }, [entityKey]);
+  // Get cached explanation for this entity
+  const explanation = getAnalysis(entityKey);
 
   const handleAnalyze = async () => {
     setIsLoading(true);
-    setExplanation(null);
 
     const result = await analyzeEntity({
       entity,
@@ -75,7 +70,8 @@ export function LLMExplanationPanel({ entity, noteText, entityKey, onSelectConce
       settings,
     });
 
-    setExplanation(result);
+    // Cache the result
+    cacheAnalysis(entityKey, result);
     setIsLoading(false);
   };
 
@@ -256,9 +252,20 @@ export function LLMExplanationPanel({ entity, noteText, entityKey, onSelectConce
               {/* Recommendation: None of the candidates match */}
               {explanation.recommendedConceptId === '__NONE_MATCH__' && (
                 <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5">
-                  <p className="text-sm text-amber-800">
-                    <strong>AI suggests:</strong> None of the candidates are correct. A different SNOMED concept may be more appropriate.
-                  </p>
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-sm text-amber-800">
+                      <strong>AI suggests:</strong> Correct concept not in candidates
+                    </p>
+                    {onSelectConcept && (
+                      <button
+                        onClick={() => onSelectConcept('__NONE_MATCH__')}
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors flex-shrink-0"
+                      >
+                        <ThumbsUp className="w-3.5 h-3.5" />
+                        Accept
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

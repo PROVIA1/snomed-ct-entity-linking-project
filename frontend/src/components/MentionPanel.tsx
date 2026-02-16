@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
-import { X, Check, Ban, GitBranch, Quote, ArrowLeft, ArrowRight, GripVertical } from 'lucide-react';
-import { LinkedEntity, NOT_LINKED, SNOMEDCandidate, isAmbiguous } from '../types';
+import { X, Check, Ban, GitBranch, Quote, ArrowLeft, ArrowRight, GripVertical, HelpCircle } from 'lucide-react';
+import { LinkedEntity, NOT_LINKED, NONE_MATCH, SNOMEDCandidate, isAmbiguous } from '../types';
 import { LLMExplanationPanel } from './LLMExplanation';
 import { EmbeddedGraph } from './EmbeddedGraph';
 
@@ -28,12 +28,19 @@ type TabType = 'candidates' | 'hierarchy';
 
 /**
  * Color for an individual candidate's score.
- * Uses simple thresholds since this is just showing one score.
+ * Granular tiers in the 90s range where most scores fall.
  */
 function getScoreTextColor(score: number): string {
-  if (score >= 0.90) return 'text-emerald-600';
-  if (score >= 0.80) return 'text-amber-600';
-  return 'text-rose-600';
+  // Fine-grained tiers in the 90s
+  if (score >= 0.98) return 'text-emerald-600';  // 98-100%
+  if (score >= 0.96) return 'text-emerald-500';  // 96-98%
+  if (score >= 0.94) return 'text-teal-500';     // 94-96%
+  if (score >= 0.92) return 'text-cyan-600';     // 92-94%
+  if (score >= 0.90) return 'text-sky-600';      // 90-92%
+  // Coarser tiers below 90%
+  if (score >= 0.80) return 'text-amber-500';    // 80-90%
+  if (score >= 0.60) return 'text-orange-500';   // 60-80%
+  return 'text-rose-600';                         // <60%
 }
 
 function ContextPreview({ text, start, end, mention }: { text: string; start: number; end: number; mention: string }) {
@@ -91,7 +98,7 @@ function CandidateCard({
             {/* Rank & Score */}
             <div className="flex-shrink-0 w-12 text-center">
               <div className={`text-lg font-bold ${getScoreTextColor(candidate.score)}`}>
-                {(candidate.score * 100).toFixed(0)}%
+                {(candidate.score * 100).toFixed(1)}%
               </div>
               <div className="text-xs text-slate-400">#{index + 1}</div>
             </div>
@@ -217,14 +224,15 @@ export function MentionPanel({
 
   // Get selected concept
   const isNotLinked = annotation === NOT_LINKED;
-  const selectedConceptId = isNotLinked ? null : (annotation || entity?.candidates[0]?.conceptId);
+  const isNoneMatch = annotation === NONE_MATCH;
+  const selectedConceptId = (isNotLinked || isNoneMatch) ? null : (annotation || entity?.candidates[0]?.conceptId);
 
   // Keyboard navigation
   useEffect(() => {
     if (!entity) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      const totalOptions = entity.candidates.length + 1; // +1 for "not linked"
+      const totalOptions = entity.candidates.length + 2; // +2 for "not linked" and "none match"
 
       switch (e.key) {
         case 'ArrowDown':
@@ -240,6 +248,8 @@ export function MentionPanel({
         case 'Enter':
           e.preventDefault();
           if (highlightedIndex === entity.candidates.length) {
+            onSelect(NONE_MATCH);
+          } else if (highlightedIndex === entity.candidates.length + 1) {
             onSelect(NOT_LINKED);
           } else {
             onSelect(entity.candidates[highlightedIndex].conceptId);
@@ -417,12 +427,45 @@ export function MentionPanel({
                 />
               ))}
 
+              {/* Concept missing option */}
+              <div
+                className={`rounded-lg border-2 transition-all ${
+                  isNoneMatch
+                    ? 'border-amber-500 bg-amber-50'
+                    : highlightedIndex === entity.candidates.length
+                    ? 'border-slate-300 bg-slate-50'
+                    : 'border-transparent bg-white hover:bg-slate-50'
+                }`}
+              >
+                <button
+                  onClick={() => onSelect(NONE_MATCH)}
+                  className="w-full text-left p-3 flex items-center gap-3"
+                >
+                  <div className="flex-shrink-0 w-12 flex justify-center">
+                    <HelpCircle className={`w-5 h-5 ${isNoneMatch ? 'text-amber-500' : 'text-slate-400'}`} />
+                  </div>
+                  <div className="flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className={`font-medium ${isNoneMatch ? 'text-amber-700' : 'text-slate-600'}`}>
+                        Correct concept not listed
+                      </span>
+                      {isNoneMatch && (
+                        <Check className="w-4 h-4 text-amber-600" />
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      The right SNOMED concept exists but isn't in these candidates
+                    </p>
+                  </div>
+                </button>
+              </div>
+
               {/* Not linked option */}
               <div
                 className={`rounded-lg border-2 transition-all ${
                   isNotLinked
                     ? 'border-rose-500 bg-rose-50'
-                    : highlightedIndex === entity.candidates.length
+                    : highlightedIndex === entity.candidates.length + 1
                     ? 'border-slate-300 bg-slate-50'
                     : 'border-transparent bg-white hover:bg-slate-50'
                 }`}
@@ -444,7 +487,7 @@ export function MentionPanel({
                       )}
                     </div>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Mark this mention as not linked to SNOMED CT
+                      This mention shouldn't be linked to SNOMED CT
                     </p>
                   </div>
                 </button>

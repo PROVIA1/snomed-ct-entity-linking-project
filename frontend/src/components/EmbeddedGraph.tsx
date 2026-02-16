@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { ChevronLeft, ZoomIn, ZoomOut, Maximize2, AlertCircle, Loader2 } from 'lucide-react';
 import { getConceptHierarchy as fetchHierarchy, HierarchyResponse, ConceptInfo } from '../services/api';
 
@@ -79,12 +79,16 @@ function TreeNode({
   y,
   isSelected,
   onClick,
+  onMouseEnter,
+  onMouseLeave,
 }: {
   node: ConceptNode;
   x: number;
   y: number;
   isSelected?: boolean;
   onClick: () => void;
+  onMouseEnter?: (e: React.MouseEvent) => void;
+  onMouseLeave?: () => void;
 }) {
   const colors = getSemanticTagColor(node.semanticTag);
 
@@ -92,6 +96,8 @@ function TreeNode({
     <g
       transform={`translate(${x - NODE_WIDTH / 2}, ${y - NODE_HEIGHT / 2})`}
       onClick={onClick}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       style={{ cursor: 'pointer' }}
     >
       <rect
@@ -194,12 +200,21 @@ interface EmbeddedGraphProps {
   containerWidth: number;
 }
 
+interface TooltipState {
+  visible: boolean;
+  x: number;
+  y: number;
+  node: ConceptNode | null;
+}
+
 export function EmbeddedGraph({ conceptId, onNavigate, onSelect, containerWidth }: EmbeddedGraphProps) {
   const [hierarchy, setHierarchy] = useState<ConceptHierarchy | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [zoom, setZoom] = useState(1);
+  const [tooltip, setTooltip] = useState<TooltipState>({ visible: false, x: 0, y: 0, node: null });
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -243,6 +258,22 @@ export function EmbeddedGraph({ conceptId, onNavigate, onSelect, containerWidth 
       setHistory(h => h.slice(0, -1));
       onNavigate(prev);
     }
+  };
+
+  const handleTooltipEnter = (e: React.MouseEvent, node: ConceptNode) => {
+    const containerRect = containerRef.current?.getBoundingClientRect();
+    if (containerRect) {
+      setTooltip({
+        visible: true,
+        x: e.clientX - containerRect.left,
+        y: e.clientY - containerRect.top,
+        node,
+      });
+    }
+  };
+
+  const handleTooltipLeave = () => {
+    setTooltip({ visible: false, x: 0, y: 0, node: null });
   };
 
   if (loading) {
@@ -349,7 +380,7 @@ export function EmbeddedGraph({ conceptId, onNavigate, onSelect, containerWidth 
       </div>
 
       {/* Graph */}
-      <div className="flex-1 overflow-auto bg-slate-50">
+      <div ref={containerRef} className="flex-1 overflow-auto bg-slate-50 relative">
         <svg
           width={svgWidth}
           height={svgHeight}
@@ -405,9 +436,28 @@ export function EmbeddedGraph({ conceptId, onNavigate, onSelect, containerWidth 
                   handleNavigate(pos.node.conceptId);
                 }
               }}
+              onMouseEnter={(e) => handleTooltipEnter(e, pos.node)}
+              onMouseLeave={handleTooltipLeave}
             />
           ))}
         </svg>
+        {/* Tooltip */}
+        {tooltip.visible && tooltip.node && (
+          <div
+            className="absolute z-50 pointer-events-none bg-slate-900 text-white px-3 py-2 rounded-lg shadow-xl text-sm max-w-xs"
+            style={{
+              left: tooltip.x + 12,
+              top: tooltip.y + 12,
+            }}
+          >
+            <div className="font-semibold mb-1">{tooltip.node.term}</div>
+            <div className="text-slate-300 text-xs mb-1">{tooltip.node.fsn}</div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="px-1.5 py-0.5 bg-slate-700 rounded">{tooltip.node.semanticTag}</span>
+              <span className="text-slate-400">SCTID: {tooltip.node.conceptId}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Select button */}

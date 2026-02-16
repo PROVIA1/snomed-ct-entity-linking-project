@@ -150,7 +150,7 @@ export function SuggestionsPanel({
                             "{entity.mention}"
                           </span>
                           <span className="text-xs text-slate-400">
-                            {(entity.candidates[0]?.score * 100).toFixed(0)}%
+                            {(entity.candidates[0]?.score * 100).toFixed(1)}%
                           </span>
                         </div>
                         {suggestions[0] && (

@@ -99,12 +99,16 @@ function TreeNode({
   y,
   isSelected,
   onClick,
+  onMouseEnter,
+  onMouseLeave,
 }: {
   node: ConceptNode;
   x: number;
   y: number;
   isSelected?: boolean;
   onClick: () => void;
+  onMouseEnter?: (e: React.MouseEvent) => void;
+  onMouseLeave?: () => void;
 }) {
   const colors = getSemanticTagColor(node.semanticTag);
 
@@ -112,6 +116,8 @@ function TreeNode({
     <g
       transform={`translate(${x - NODE_WIDTH / 2}, ${y - NODE_HEIGHT / 2})`}
       onClick={onClick}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       style={{ cursor: 'pointer' }}
       className="tree-node"
     >
@@ -278,6 +284,13 @@ function LevelLabel({ x, y, label, color = '#94a3b8' }: { x: number; y: number; 
   );
 }
 
+interface TooltipState {
+  visible: boolean;
+  x: number;
+  y: number;
+  node: ConceptNode | null;
+}
+
 export function ConceptGraph({ conceptId, onClose, onNavigate, onWidthChange }: ConceptGraphProps) {
   const [hierarchy, setHierarchy] = useState<ConceptHierarchy | null>(null);
   const [loading, setLoading] = useState(false);
@@ -287,6 +300,7 @@ export function ConceptGraph({ conceptId, onClose, onNavigate, onWidthChange }: 
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [panelWidth, setPanelWidth] = useState(PANEL_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
+  const [tooltip, setTooltip] = useState<TooltipState>({ visible: false, x: 0, y: 0, node: null });
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -389,6 +403,22 @@ export function ConceptGraph({ conceptId, onClose, onNavigate, onWidthChange }: 
   const handleResetView = () => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
+  };
+
+  const handleTooltipEnter = (e: React.MouseEvent, node: ConceptNode) => {
+    const containerRect = containerRef.current?.getBoundingClientRect();
+    if (containerRect) {
+      setTooltip({
+        visible: true,
+        x: e.clientX - containerRect.left,
+        y: e.clientY - containerRect.top,
+        node,
+      });
+    }
+  };
+
+  const handleTooltipLeave = () => {
+    setTooltip({ visible: false, x: 0, y: 0, node: null });
   };
 
   if (!conceptId) return null;
@@ -564,7 +594,7 @@ export function ConceptGraph({ conceptId, onClose, onNavigate, onWidthChange }: 
       {/* Graph Container */}
       <div
         ref={containerRef}
-        className="flex-1 overflow-auto bg-gradient-to-b from-slate-50 to-slate-100"
+        className="flex-1 overflow-auto bg-gradient-to-b from-slate-50 to-slate-100 relative"
       >
         {loading ? (
           <div className="flex items-center justify-center h-full">
@@ -582,6 +612,7 @@ export function ConceptGraph({ conceptId, onClose, onNavigate, onWidthChange }: 
             </div>
           </div>
         ) : hierarchy ? (
+          <>
           <svg
             ref={svgRef}
             width={svgWidth}
@@ -664,9 +695,29 @@ export function ConceptGraph({ conceptId, onClose, onNavigate, onWidthChange }: 
                 y={pos.y}
                 isSelected={pos.level === 'current'}
                 onClick={() => handleNavigate(pos.node.conceptId)}
+                onMouseEnter={(e) => handleTooltipEnter(e, pos.node)}
+                onMouseLeave={handleTooltipLeave}
               />
             ))}
           </svg>
+          {/* Tooltip */}
+          {tooltip.visible && tooltip.node && (
+            <div
+              className="absolute z-50 pointer-events-none bg-slate-900 text-white px-3 py-2 rounded-lg shadow-xl text-sm max-w-xs"
+              style={{
+                left: tooltip.x + 12,
+                top: tooltip.y + 12,
+              }}
+            >
+              <div className="font-semibold mb-1">{tooltip.node.term}</div>
+              <div className="text-slate-300 text-xs mb-1">{tooltip.node.fsn}</div>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="px-1.5 py-0.5 bg-slate-700 rounded">{tooltip.node.semanticTag}</span>
+                <span className="text-slate-400">SCTID: {tooltip.node.conceptId}</span>
+              </div>
+            </div>
+          )}
+          </>
         ) : null}
       </div>
 
