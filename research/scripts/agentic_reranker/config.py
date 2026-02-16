@@ -49,6 +49,12 @@ class RerankerConfig:
     guidelines_dir: Optional[Path] = None
     """Override path to annotation guidelines directory."""
 
+    prompts_dir: Optional[Path] = None
+    """Override path to prompt templates directory."""
+
+    policies_path: Optional[Path] = None
+    """Path to policies JSON file from instruction tuning."""
+
     output_dir: Optional[Path] = None
     """Output directory for results."""
 

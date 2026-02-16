@@ -121,10 +121,16 @@ def merge_reranked_with_original(
     # Replace matching rows
     merged_rows = []
     replaced = 0
+    dropped = 0
     for _, row in original.iterrows():
         key = (str(row["note_id"]), int(row["start"]), int(row["end"]))
         if key in reranked_map:
             rr = reranked_map[key]
+            action = rr.get("action", "rerank") if hasattr(rr, "get") else "rerank"
+            if action == "drop":
+                # Skip dropped predictions
+                dropped += 1
+                continue
             merged_rows.append({
                 "note_id": rr["note_id"],
                 "start": rr["start"],
@@ -148,7 +154,7 @@ def merge_reranked_with_original(
 
     merged = pd.DataFrame(merged_rows)
     merged.to_csv(output_path, index=False)
-    print(f"  Merged: {replaced} reranked + {len(merged) - replaced} unchanged = {len(merged)} total")
+    print(f"  Merged: {replaced} reranked + {dropped} dropped + {len(merged) - replaced} unchanged = {len(merged)} total")
 
 
 def compute_precision_recall_f1(
@@ -226,6 +232,7 @@ async def run_experiment(
     top_k: int = 5,
     max_tokens: int = 4096,
     thinking_budget: int = 0,
+    policies_path: Path | None = None,
 ) -> None:
     """Run the full reranking experiment with evaluation."""
     print("=" * 70)
@@ -258,6 +265,7 @@ async def run_experiment(
         concurrency=concurrency,
         max_tokens=max_tokens,
         thinking_budget=thinking_budget,
+        policies_path=policies_path,
     )
     agent = RerankingAgent(config=config)
     print(f"  Resolved model: {agent.model}")
@@ -292,6 +300,8 @@ async def run_experiment(
 
     # Merge results into mentions
     changed_count = 0
+    dropped_count = 0
+    modified_count = 0
     for i, (m, result) in enumerate(zip(mentions, results)):
         mentions[i]["reranking"] = {
             "ranked_concept_ids": result.ranked_concept_ids,
@@ -302,9 +312,17 @@ async def run_experiment(
             "original_top1": result.original_top1,
             "reranked_top1": result.reranked_top1,
             "changed": result.changed,
+            "action": result.action,
+            "dropped": result.dropped,
+            "drop_reason": result.drop_reason,
+            "modified_span": result.modified_span,
         }
         if result.changed:
             changed_count += 1
+        if result.dropped:
+            dropped_count += 1
+        if result.action == "modify_span":
+            modified_count += 1
 
     print(f"\n\nReranking complete:")
     print(f"  Time: {elapsed:.1f}s total, {per_mention:.1f}s/mention")
@@ -374,6 +392,8 @@ def main():
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--thinking-budget", type=int, default=0)
+    parser.add_argument("--policies", type=Path, default=None,
+        help="Path to policies JSON from instruction tuning")
     args = parser.parse_args()
 
     asyncio.run(run_experiment(
@@ -385,6 +405,7 @@ def main():
         top_k=args.top_k,
         max_tokens=args.max_tokens,
         thinking_budget=args.thinking_budget,
+        policies_path=args.policies,
     ))
 
 

@@ -118,11 +118,13 @@ class TestRerankingToolHandlers:
 
         handlers = RerankingToolHandlers()
         result = handlers.submit_reranking(
+            action="rerank",
             ranked_concept_ids=["123", "456", "789"],
             confidence="high",
             reasoning="Clear match",
         )
         assert result["status"] == "reranked"
+        assert result["action"] == "rerank"
         assert result["ranked_concept_ids"] == ["123", "456", "789"]
         assert result["confidence"] == "high"
         assert result["reasoning"] == "Clear match"
@@ -134,6 +136,7 @@ class TestRerankingToolHandlers:
         result = handlers.execute(
             "submit_reranking",
             {
+                "action": "rerank",
                 "ranked_concept_ids": ["111", "222"],
                 "confidence": "medium",
                 "reasoning": "test",
@@ -160,10 +163,11 @@ class TestRerankingToolHandlers:
         from agentic_reranker.tools import SUBMIT_RERANKING_TOOL
 
         schema = SUBMIT_RERANKING_TOOL["input_schema"]
+        assert "action" in schema["properties"]
         assert "ranked_concept_ids" in schema["properties"]
         assert "confidence" in schema["properties"]
         assert "reasoning" in schema["properties"]
-        assert set(schema["required"]) == {"ranked_concept_ids", "confidence", "reasoning"}
+        assert set(schema["required"]) == {"action", "confidence", "reasoning"}
 
 
 # ============================================================================
@@ -447,6 +451,7 @@ class TestRerankingAgentLoop:
                         "id": "call_1",
                         "name": "submit_reranking",
                         "input": {
+                            "action": "rerank",
                             "ranked_concept_ids": ["200", "100", "300"],
                             "confidence": "high",
                             "reasoning": "200 is a better match",
@@ -514,6 +519,7 @@ class TestRerankingAgentLoop:
                         "id": "call_1",
                         "name": "submit_reranking",
                         "input": {
+                            "action": "rerank",
                             "ranked_concept_ids": ["100", "200", "300"],
                             "confidence": "medium",
                             "reasoning": "100 is the best match",
@@ -548,6 +554,7 @@ class TestRerankingAgentLoop:
                         "id": "call_1",
                         "name": "submit_reranking",
                         "input": {
+                            "action": "rerank",
                             "ranked_concept_ids": ["200", "100"],  # Missing 300
                             "confidence": "medium",
                             "reasoning": "test",
@@ -581,6 +588,7 @@ class TestRerankingAgentLoop:
                         "id": "call_1",
                         "name": "submit_reranking",
                         "input": {
+                            "action": "rerank",
                             "ranked_concept_ids": ["999", "100", "200", "300"],
                             "confidence": "high",
                             "reasoning": "Found better concept",
@@ -907,6 +915,13 @@ class TestSystemPrompt:
         assert "Custom Guidelines" in prompt
         assert "Test content" in prompt
 
+    def test_contains_drop_and_modify_span(self):
+        from agentic_reranker.agent import build_system_prompt
+
+        prompt = build_system_prompt()
+        assert "drop" in prompt.lower()
+        assert "modify_span" in prompt.lower() or "modify span" in prompt.lower()
+
 
 # ============================================================================
 # 11. VALIDATE RANKING HELPER TESTS
@@ -943,3 +958,580 @@ class TestValidateRanking:
 
         result = _validate_ranking(["C", "A", "B"], ["A", "B", "C"])
         assert result == ["C", "A", "B"]
+
+
+# ============================================================================
+# 12. AUGMENTED TOOL SCHEMA TESTS
+# ============================================================================
+
+
+class TestAugmentedToolSchema:
+    def test_action_field_exists(self):
+        from agentic_reranker.tools import SUBMIT_RERANKING_TOOL
+
+        schema = SUBMIT_RERANKING_TOOL["input_schema"]
+        assert "action" in schema["properties"]
+        assert schema["properties"]["action"]["enum"] == ["rerank", "drop", "modify_span"]
+
+    def test_modified_span_schema(self):
+        from agentic_reranker.tools import SUBMIT_RERANKING_TOOL
+
+        schema = SUBMIT_RERANKING_TOOL["input_schema"]
+        assert "modified_span" in schema["properties"]
+        ms = schema["properties"]["modified_span"]
+        assert ms["type"] == "object"
+        assert "new_start" in ms["properties"]
+        assert "new_end" in ms["properties"]
+        assert "new_mention_text" in ms["properties"]
+
+    def test_drop_reason_schema(self):
+        from agentic_reranker.tools import SUBMIT_RERANKING_TOOL
+
+        schema = SUBMIT_RERANKING_TOOL["input_schema"]
+        assert "drop_reason" in schema["properties"]
+        assert "not_a_clinical_entity" in schema["properties"]["drop_reason"]["enum"]
+        assert "span_detection_error" in schema["properties"]["drop_reason"]["enum"]
+
+    def test_action_is_required(self):
+        from agentic_reranker.tools import SUBMIT_RERANKING_TOOL
+
+        schema = SUBMIT_RERANKING_TOOL["input_schema"]
+        assert "action" in schema["required"]
+
+
+# ============================================================================
+# 13. DROP ACTION TESTS
+# ============================================================================
+
+
+class TestDropAction:
+    def test_handler_returns_drop_status(self):
+        from agentic_reranker.tools import RerankingToolHandlers
+
+        handlers = RerankingToolHandlers()
+        result = handlers.submit_reranking(
+            action="drop",
+            drop_reason="not_a_clinical_entity",
+            confidence="high",
+            reasoning="This is punctuation, not a clinical entity",
+        )
+        assert result["status"] == "dropped"
+        assert result["action"] == "drop"
+        assert result["drop_reason"] == "not_a_clinical_entity"
+
+    def test_drop_without_reason_returns_error(self):
+        from agentic_reranker.tools import RerankingToolHandlers
+
+        handlers = RerankingToolHandlers()
+        result = handlers.submit_reranking(
+            action="drop",
+            confidence="high",
+            reasoning="test",
+        )
+        assert "error" in result
+
+    @pytest.mark.asyncio
+    async def test_agent_returns_dropped_result(self):
+        from agentic_reranker.agent import RerankingAgent, RerankingResult
+        from agentic_reranker.config import RerankerConfig
+
+        config = RerankerConfig(backend="anthropic")
+        agent = RerankingAgent(config=config)
+
+        agent.backend = _make_mock_backend([
+            (
+                "tool_use",
+                [
+                    {
+                        "type": "tool_use",
+                        "id": "call_1",
+                        "name": "submit_reranking",
+                        "input": {
+                            "action": "drop",
+                            "drop_reason": "span_detection_error",
+                            "confidence": "high",
+                            "reasoning": "This is a partial word",
+                        },
+                    },
+                ],
+            )
+        ])
+
+        input_data = _make_reranking_input()
+        result = await agent.rerank(input_data)
+
+        assert result.action == "drop"
+        assert result.dropped is True
+        assert result.drop_reason == "span_detection_error"
+        assert result.ranked_concept_ids == []
+
+    def test_dropped_mention_in_dataframe(self):
+        from agentic_reranker.run_reranking import mentions_to_reranked_dataframe
+
+        mentions = [
+            {
+                "note_id": "n1",
+                "start": 0,
+                "end": 5,
+                "mention": "test",
+                "top_score": 0.9,
+                "candidates": [{"concept_id": "AAA"}, {"concept_id": "BBB"}],
+                "reranking": {
+                    "ranked_concept_ids": [],
+                    "confidence": "high",
+                    "reasoning": "not an entity",
+                    "turns_used": 1,
+                    "tools_called": ["submit_reranking"],
+                    "original_top1": "AAA",
+                    "reranked_top1": None,
+                    "changed": True,
+                    "action": "drop",
+                    "dropped": True,
+                    "drop_reason": "not_a_clinical_entity",
+                    "modified_span": None,
+                },
+            }
+        ]
+
+        df = mentions_to_reranked_dataframe(mentions)
+        assert df.iloc[0]["concept_id"] == ""
+        assert df.iloc[0]["action"] == "drop"
+        assert df.iloc[0]["drop_reason"] == "not_a_clinical_entity"
+
+
+# ============================================================================
+# 14. MODIFY SPAN TESTS
+# ============================================================================
+
+
+class TestModifySpan:
+    @pytest.mark.asyncio
+    async def test_agent_returns_modified_span_result(self):
+        from agentic_reranker.agent import RerankingAgent, RerankingResult
+        from agentic_reranker.config import RerankerConfig
+
+        config = RerankerConfig(backend="anthropic")
+        agent = RerankingAgent(config=config)
+
+        agent.backend = _make_mock_backend([
+            (
+                "tool_use",
+                [
+                    {
+                        "type": "tool_use",
+                        "id": "call_1",
+                        "name": "submit_reranking",
+                        "input": {
+                            "action": "modify_span",
+                            "ranked_concept_ids": ["100", "200", "300"],
+                            "confidence": "high",
+                            "reasoning": "Span was truncated",
+                            "modified_span": {
+                                "new_start": 25,
+                                "new_end": 35,
+                                "new_mention_text": "chest pain",
+                            },
+                        },
+                    },
+                ],
+            )
+        ])
+
+        input_data = _make_reranking_input()
+        result = await agent.rerank(input_data)
+
+        assert result.action == "modify_span"
+        assert result.modified_span is not None
+        assert result.modified_span["new_start"] == 25
+        assert result.modified_span["new_end"] == 35
+        assert result.modified_span["new_mention_text"] == "chest pain"
+        assert result.ranked_concept_ids == ["100", "200", "300"]
+
+    def test_modify_span_handler_requires_fields(self):
+        from agentic_reranker.tools import RerankingToolHandlers
+
+        handlers = RerankingToolHandlers()
+
+        # Missing modified_span
+        result = handlers.submit_reranking(
+            action="modify_span",
+            ranked_concept_ids=["100"],
+            confidence="high",
+            reasoning="test",
+        )
+        assert "error" in result
+
+        # Missing ranked_concept_ids
+        result = handlers.submit_reranking(
+            action="modify_span",
+            modified_span={"new_start": 0, "new_end": 5, "new_mention_text": "test"},
+            confidence="high",
+            reasoning="test",
+        )
+        assert "error" in result
+
+    def test_modified_span_in_dataframe(self):
+        from agentic_reranker.run_reranking import mentions_to_reranked_dataframe
+
+        mentions = [
+            {
+                "note_id": "n1",
+                "start": 0,
+                "end": 4,
+                "mention": "ches",
+                "top_score": 0.85,
+                "candidates": [{"concept_id": "100"}, {"concept_id": "200"}],
+                "reranking": {
+                    "ranked_concept_ids": ["100", "200"],
+                    "confidence": "high",
+                    "reasoning": "Span was truncated",
+                    "turns_used": 1,
+                    "tools_called": ["submit_reranking"],
+                    "original_top1": "100",
+                    "reranked_top1": "100",
+                    "changed": True,
+                    "action": "modify_span",
+                    "dropped": False,
+                    "drop_reason": None,
+                    "modified_span": {
+                        "new_start": 0,
+                        "new_end": 10,
+                        "new_mention_text": "chest pain",
+                    },
+                },
+            }
+        ]
+
+        df = mentions_to_reranked_dataframe(mentions)
+        assert df.iloc[0]["start"] == 0
+        assert df.iloc[0]["end"] == 10
+        assert df.iloc[0]["mention"] == "chest pain"
+        assert df.iloc[0]["action"] == "modify_span"
+        assert df.iloc[0]["original_start"] == 0
+        assert df.iloc[0]["original_end"] == 4
+        assert df.iloc[0]["original_mention"] == "ches"
+
+
+# ============================================================================
+# 15. PROMPT FILE LOADING TESTS
+# ============================================================================
+
+
+class TestPromptFileLoading:
+    def test_load_template(self):
+        from agentic_reranker.prompts import load_prompt_template
+
+        template = load_prompt_template("system_prompt")
+        assert isinstance(template, str)
+        assert len(template) > 100
+        assert "{guidelines_text}" in template
+        assert "{policies_text}" in template
+
+    def test_missing_template_raises(self):
+        from agentic_reranker.prompts import load_prompt_template
+
+        with pytest.raises(FileNotFoundError, match="Prompt template not found"):
+            load_prompt_template("nonexistent_prompt")
+
+    def test_build_system_prompt_uses_file(self):
+        from agentic_reranker.agent import build_system_prompt
+
+        prompt = build_system_prompt()
+        # Should contain content from the file-based template
+        assert "submit_reranking" in prompt
+        assert "drop" in prompt.lower()
+        assert "modify_span" in prompt.lower() or "modify span" in prompt.lower()
+
+    def test_system_prompt_mentions_drop_and_modify(self):
+        from agentic_reranker.prompts import load_prompt_template
+
+        template = load_prompt_template("system_prompt")
+        assert "DROP" in template
+        assert "MODIFY SPAN" in template or "modify_span" in template
+
+    def test_user_template_has_placeholders(self):
+        from agentic_reranker.prompts import load_prompt_template
+
+        template = load_prompt_template("user_prompt")
+        assert "{mention}" in template
+        assert "{note_id}" in template
+        assert "{candidates_text}" in template
+        assert "{n_candidates}" in template
+
+    def test_custom_prompts_dir(self, tmp_path):
+        from agentic_reranker.prompts import load_prompt_template
+
+        (tmp_path / "custom_prompt.md").write_text("Hello {name}!")
+        template = load_prompt_template("custom_prompt", prompts_dir=tmp_path)
+        assert template == "Hello {name}!"
+
+
+# ============================================================================
+# 16. BACKWARD COMPATIBILITY TESTS
+# ============================================================================
+
+
+class TestBackwardCompatibility:
+    @pytest.mark.asyncio
+    async def test_rerank_action_produces_same_structure(self):
+        """action='rerank' should produce the same result structure as before."""
+        from agentic_reranker.agent import RerankingAgent, RerankingResult
+        from agentic_reranker.config import RerankerConfig
+
+        config = RerankerConfig(backend="anthropic")
+        agent = RerankingAgent(config=config)
+
+        agent.backend = _make_mock_backend([
+            (
+                "tool_use",
+                [
+                    {
+                        "type": "tool_use",
+                        "id": "call_1",
+                        "name": "submit_reranking",
+                        "input": {
+                            "action": "rerank",
+                            "ranked_concept_ids": ["100", "200", "300"],
+                            "confidence": "high",
+                            "reasoning": "Original order is correct",
+                        },
+                    },
+                ],
+            )
+        ])
+
+        input_data = _make_reranking_input()
+        result = await agent.rerank(input_data)
+
+        assert result.action == "rerank"
+        assert result.dropped is False
+        assert result.drop_reason is None
+        assert result.modified_span is None
+        assert result.ranked_concept_ids == ["100", "200", "300"]
+        assert result.confidence == "high"
+        assert result.turns_used == 1
+
+    def test_output_dataframe_backward_compatible(self):
+        """Rerank action output should have all original columns."""
+        from agentic_reranker.run_reranking import mentions_to_reranked_dataframe
+
+        mentions = [
+            {
+                "note_id": "n1",
+                "start": 0,
+                "end": 5,
+                "mention": "test",
+                "top_score": 0.9,
+                "candidates": [{"concept_id": "AAA"}, {"concept_id": "BBB"}],
+                "reranking": {
+                    "ranked_concept_ids": ["AAA", "BBB"],
+                    "confidence": "high",
+                    "reasoning": "test",
+                    "turns_used": 1,
+                    "tools_called": [],
+                    "original_top1": "AAA",
+                    "reranked_top1": "AAA",
+                    "changed": False,
+                    "action": "rerank",
+                    "dropped": False,
+                    "drop_reason": None,
+                    "modified_span": None,
+                },
+            }
+        ]
+
+        df = mentions_to_reranked_dataframe(mentions)
+        # Original columns still present
+        assert "note_id" in df.columns
+        assert "concept_id" in df.columns
+        assert "concept_candidates" in df.columns
+        assert "was_reranked" in df.columns
+        assert "rerank_changed_top1" in df.columns
+        # New column
+        assert "action" in df.columns
+        assert df.iloc[0]["action"] == "rerank"
+
+
+# ============================================================================
+# 17. INSIGHT TOOL TESTS
+# ============================================================================
+
+
+class TestInsightTool:
+    def test_submit_insight_schema(self):
+        from agentic_reranker.tools import SUBMIT_INSIGHT_TOOL
+
+        schema = SUBMIT_INSIGHT_TOOL["input_schema"]
+        assert "error_type" in schema["properties"]
+        assert "root_cause" in schema["properties"]
+        assert "policy" in schema["properties"]
+        assert "policy_category" in schema["properties"]
+        assert "confidence" in schema["properties"]
+        assert "reasoning" in schema["properties"]
+
+    def test_submit_insight_handler(self):
+        from agentic_reranker.tools import TuningToolHandlers
+
+        handlers = TuningToolHandlers()
+        result = handlers.submit_insight(
+            error_type="wrong_concept",
+            root_cause="Semantic tag mismatch",
+            policy="When mention is a procedure, prefer procedure semantic tag",
+            policy_category="semantic_tag",
+            confidence="high",
+            reasoning="The mention describes a procedure but was mapped to a finding",
+        )
+        assert result["status"] == "insight_recorded"
+        assert result["error_type"] == "wrong_concept"
+        assert result["policy_category"] == "semantic_tag"
+
+    def test_tuning_handler_unknown_tool(self):
+        from agentic_reranker.tools import TuningToolHandlers
+
+        handlers = TuningToolHandlers()
+        result = handlers.execute("unknown_tool", {})
+        assert "error" in result
+
+
+# ============================================================================
+# 18. POLICY INJECTION TESTS
+# ============================================================================
+
+
+class TestPolicyInjection:
+    def test_policies_path_loads_json(self, tmp_path):
+        from agentic_reranker.agent import _load_policies_text
+
+        policies = {
+            "policies": [
+                {
+                    "id": "p001",
+                    "category": "semantic_tag",
+                    "rule": "Prefer procedure tag for procedure mentions",
+                    "frequency": 10,
+                    "examples": ["surgery", "operation"],
+                }
+            ]
+        }
+        policies_path = tmp_path / "policies.json"
+        policies_path.write_text(json.dumps(policies))
+
+        text = _load_policies_text(policies_path)
+        assert "p001" in text
+        assert "Prefer procedure tag" in text
+        assert "semantic_tag" in text
+
+    def test_no_policies_returns_empty(self):
+        from agentic_reranker.agent import _load_policies_text
+
+        assert _load_policies_text(None) == ""
+        assert _load_policies_text(Path("/nonexistent/path.json")) == ""
+
+    def test_policies_injected_into_system_prompt(self, tmp_path):
+        from agentic_reranker.agent import build_system_prompt
+
+        policies = {
+            "policies": [
+                {
+                    "id": "p042",
+                    "category": "abbreviation",
+                    "rule": "Map lab abbreviations to substance concepts",
+                    "frequency": 8,
+                }
+            ]
+        }
+        policies_path = tmp_path / "policies.json"
+        policies_path.write_text(json.dumps(policies))
+
+        prompt = build_system_prompt(policies_path=policies_path)
+        assert "p042" in prompt
+        assert "Map lab abbreviations to substance concepts" in prompt
+
+    def test_empty_policies_json(self, tmp_path):
+        from agentic_reranker.agent import _load_policies_text
+
+        policies_path = tmp_path / "empty.json"
+        policies_path.write_text('{"policies": []}')
+
+        text = _load_policies_text(policies_path)
+        assert text == ""
+
+    def test_malformed_json_returns_empty(self, tmp_path):
+        from agentic_reranker.agent import _load_policies_text
+
+        policies_path = tmp_path / "bad.json"
+        policies_path.write_text("not json")
+
+        text = _load_policies_text(policies_path)
+        assert text == ""
+
+
+# ============================================================================
+# 19. EVAL DIFF DROP/SPAN CLASSIFICATION TESTS
+# ============================================================================
+
+
+class TestEvalDiffDropClassification:
+    def test_classify_drops_correct(self):
+        from agentic_reranker.eval_diff import classify_drops
+
+        after = pd.DataFrame({
+            "note_id": ["n1", "n1"],
+            "start": [0, 10],
+            "end": [5, 15],
+            "action": ["drop", "rerank"],
+            "drop_reason": ["not_a_clinical_entity", ""],
+        })
+        gold = pd.DataFrame({
+            "note_id": ["n1"],
+            "start": [10],
+            "end": [15],
+            "concept_id": ["C"],
+        })
+
+        result = classify_drops(after, gold)
+        assert result["correct_drops"] == 1  # (n1, 0, 5) not in gold
+        assert result["incorrect_drops"] == 0
+
+    def test_classify_drops_incorrect(self):
+        from agentic_reranker.eval_diff import classify_drops
+
+        after = pd.DataFrame({
+            "note_id": ["n1"],
+            "start": [10],
+            "end": [15],
+            "action": ["drop"],
+            "drop_reason": ["not_a_clinical_entity"],
+        })
+        gold = pd.DataFrame({
+            "note_id": ["n1"],
+            "start": [10],
+            "end": [15],
+            "concept_id": ["C"],
+        })
+
+        result = classify_drops(after, gold)
+        assert result["correct_drops"] == 0
+        assert result["incorrect_drops"] == 1  # (n1, 10, 15) IS in gold
+
+    def test_classify_span_modifications(self):
+        from agentic_reranker.eval_diff import classify_span_modifications
+
+        after = pd.DataFrame({
+            "note_id": ["n1"],
+            "start": [0],
+            "end": [10],
+            "action": ["modify_span"],
+            "original_start": [0],
+            "original_end": [4],
+        })
+        gold = pd.DataFrame({
+            "note_id": ["n1"],
+            "start": [0],
+            "end": [10],
+            "concept_id": ["C"],
+        })
+
+        result = classify_span_modifications(after, gold)
+        assert result["correct_mods"] == 1  # new span matches gold
+        assert result["incorrect_mods"] == 0

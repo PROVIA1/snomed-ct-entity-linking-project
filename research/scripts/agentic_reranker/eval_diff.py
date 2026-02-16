@@ -152,6 +152,92 @@ def classify_mentions(
 # ============================================================================
 
 
+def classify_drops(
+    after: pd.DataFrame,
+    gold: pd.DataFrame,
+) -> dict:
+    """Classify dropped predictions as correct or incorrect.
+
+    A drop is correct if the prediction was a false positive (no matching gold).
+    A drop is incorrect if the prediction was a true positive or correctable.
+    """
+    if "action" not in after.columns:
+        return {"correct_drops": 0, "incorrect_drops": 0, "details": []}
+
+    drops = after[after["action"] == "drop"]
+    if drops.empty:
+        return {"correct_drops": 0, "incorrect_drops": 0, "details": []}
+
+    gold_keys = set()
+    for _, row in gold.iterrows():
+        gold_keys.add((str(row["note_id"]), int(row["start"]), int(row["end"])))
+
+    correct = 0
+    incorrect = 0
+    details = []
+
+    for _, row in drops.iterrows():
+        key = (str(row["note_id"]), int(row["start"]), int(row["end"]))
+        is_fp = key not in gold_keys
+        if is_fp:
+            correct += 1
+        else:
+            incorrect += 1
+        details.append({
+            "note_id": str(row["note_id"]),
+            "start": int(row["start"]),
+            "end": int(row["end"]),
+            "mention": row.get("mention", ""),
+            "drop_reason": row.get("drop_reason", ""),
+            "was_false_positive": is_fp,
+        })
+
+    return {"correct_drops": correct, "incorrect_drops": incorrect, "details": details}
+
+
+def classify_span_modifications(
+    after: pd.DataFrame,
+    gold: pd.DataFrame,
+) -> dict:
+    """Classify span modifications as correct or incorrect.
+
+    A modification is correct if the new span matches a gold span.
+    """
+    if "action" not in after.columns:
+        return {"correct_mods": 0, "incorrect_mods": 0, "details": []}
+
+    mods = after[after["action"] == "modify_span"]
+    if mods.empty:
+        return {"correct_mods": 0, "incorrect_mods": 0, "details": []}
+
+    gold_keys = set()
+    for _, row in gold.iterrows():
+        gold_keys.add((str(row["note_id"]), int(row["start"]), int(row["end"])))
+
+    correct = 0
+    incorrect = 0
+    details = []
+
+    for _, row in mods.iterrows():
+        new_key = (str(row["note_id"]), int(row["start"]), int(row["end"]))
+        matches_gold = new_key in gold_keys
+        if matches_gold:
+            correct += 1
+        else:
+            incorrect += 1
+        details.append({
+            "note_id": str(row["note_id"]),
+            "start": int(row["start"]),
+            "end": int(row["end"]),
+            "mention": row.get("mention", ""),
+            "original_start": int(row["original_start"]) if "original_start" in row and pd.notna(row.get("original_start")) else None,
+            "original_end": int(row["original_end"]) if "original_end" in row and pd.notna(row.get("original_end")) else None,
+            "matches_gold_span": matches_gold,
+        })
+
+    return {"correct_mods": correct, "incorrect_mods": incorrect, "details": details}
+
+
 def run_diff(
     before_path: Path,
     after_path: Path,
@@ -206,6 +292,10 @@ def run_diff(
     # Classify per-mention changes
     per_mention = classify_mentions(before_map, after_map, gold)
 
+    # Classify drops and span modifications
+    drop_analysis = classify_drops(after, gold)
+    span_mod_analysis = classify_span_modifications(after, gold)
+
     # Build report
     report = {
         "gold_mentions": n,
@@ -219,6 +309,16 @@ def run_diff(
         },
         "degraded_mentions": per_mention["degraded"][:50],  # Limit for readability
         "improved_mentions": per_mention["improved"][:50],
+        "drop_analysis": {
+            "correct_drops": drop_analysis["correct_drops"],
+            "incorrect_drops": drop_analysis["incorrect_drops"],
+            "details": drop_analysis["details"][:20],
+        },
+        "span_modification_analysis": {
+            "correct_mods": span_mod_analysis["correct_mods"],
+            "incorrect_mods": span_mod_analysis["incorrect_mods"],
+            "details": span_mod_analysis["details"][:20],
+        },
     }
 
     # Print console table
@@ -246,6 +346,20 @@ def run_diff(
                 f"  {entry['mention']!r} "
                 f"(rank {entry['before_rank']} -> {entry['after_rank']})"
             )
+
+    # Drop analysis
+    total_drops = drop_analysis["correct_drops"] + drop_analysis["incorrect_drops"]
+    if total_drops > 0:
+        print(f"\nDrop analysis: {total_drops} total")
+        print(f"  Correct drops (was FP): {drop_analysis['correct_drops']}")
+        print(f"  Incorrect drops (was TP/correctable): {drop_analysis['incorrect_drops']}")
+
+    # Span modification analysis
+    total_mods = span_mod_analysis["correct_mods"] + span_mod_analysis["incorrect_mods"]
+    if total_mods > 0:
+        print(f"\nSpan modification analysis: {total_mods} total")
+        print(f"  Correct (matches gold span): {span_mod_analysis['correct_mods']}")
+        print(f"  Incorrect (doesn't match gold): {span_mod_analysis['incorrect_mods']}")
 
     # Save report
     if output_path:

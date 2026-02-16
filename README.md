@@ -1,6 +1,6 @@
 # SNOMED CT Entity Linking
 
-An end-to-end pipeline for linking clinical text mentions to SNOMED CT concepts, developed in the context of the [SNOMED CT Entity Linking Challenge](https://physionet.org/content/snomed-ct-entity-challenge/1.1.0/). The pipeline detects medical entity spans in discharge summaries, links them to standardized SNOMED CT concept IDs, and optionally verifies and reranks concepts using an LLM agent.
+An end-to-end pipeline for linking clinical text mentions to SNOMED CT concepts, developed in the context of the [SNOMED CT Entity Linking Challenge](https://physionet.org/content/snomed-ct-entity-challenge/1.1.0/). The pipeline detects medical entity spans in discharge summaries, links them to standardized SNOMED CT concept IDs, and optionally verifies and reranks candidates using LLM agents informed by annotation guidelines and SNOMED ontology data.
 
 ---
 
@@ -17,7 +17,7 @@ The competition metric is **macro-averaged character-level IoU** across all SNOM
 
 ## Pipeline Overview
 
-The pipeline consists of three stages:
+The pipeline consists of four stages:
 
 ```
 Clinical Note
@@ -35,8 +35,14 @@ Clinical Note
      |
      v
 +--------------------------+
-| Stage 3: Verification     |   LLM-based (Ollama / OpenAI / Anthropic / NVIDIA)
-|  (optional)               |
+| Stage 3a: Verification    |   LLM-based binary verification
+|  (optional)               |   (Ollama / OpenAI / Anthropic / NVIDIA)
++--------------------------+
+     |
+     v
++--------------------------+
+| Stage 3b: Reranking       |   LLM-based candidate reranking
+|  (optional)               |   (Anthropic / Claude SDK / Ollama / OpenAI / NVIDIA)
 +--------------------------+
      |
      v
@@ -46,9 +52,11 @@ Clinical Note
 
 **Stage 1** identifies medical entity spans using a fine-tuned NER model combined with an Aho-Corasick dictionary spotter. Predictions are merged and deduplicated.
 
-**Stage 2** encodes each detected mention with a biomedical language model, searches a Qdrant vector index of SNOMED CT terms, and assigns the best-matching concept ID.
+**Stage 2** encodes each detected mention with a biomedical language model, searches a Qdrant vector index of SNOMED CT terms, and assigns the best-matching concept ID. Candidates are enriched with FSNs, synonyms, definitions, parent concepts, and defining relationships from SNOMED.
 
-**Stage 3** (optional) uses an LLM to verify uncertain concept assignments by reasoning over the clinical context, SNOMED hierarchy, and candidate concepts.
+**Stage 3a** (optional) uses an LLM to verify uncertain concept assignments by reasoning over the clinical context, SNOMED hierarchy, and candidate concepts.
+
+**Stage 3b** (optional) uses an LLM to rerank the top-k candidates from Stage 2 using annotation guidelines, clinical context, and enriched SNOMED data embedded directly in the prompt. See [Agentic Reranker README](research/scripts/agentic_reranker/README.md) for details.
 
 ---
 
@@ -97,24 +105,24 @@ research/data/athena/CONCEPT_RELATIONSHIP.csv
 
 ### Prerequisites
 
-- **Python:** 3.12+
+- **Python:** 3.10+ (3.12 recommended)
 - **GPU:** NVIDIA GPU with CUDA (tested on RTX 4090, 16 GB VRAM)
 - **Docker:** Required for Qdrant vector database
 - **OS:** Ubuntu 24.04 LTS (tested)
 
-### 1) Clone and install
+### 1) Clone and install dependencies
 
 ```bash
 git clone https://github.com/PROVIA1/snomed-ct-entity-linking-project.git
 cd snomed-ct-entity-linking-project
 
-python -m venv snomedenv
-source snomedenv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 
 pip install -r requirements.txt
 ```
 
-Install PyTorch separately based on your CUDA version:
+Install PyTorch separately based on your CUDA version (if not already installed):
 ```bash
 # Example for CUDA 12.x
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
@@ -138,6 +146,17 @@ data:
   terms_parquet: "research/data/snomedgraph/terms.parquet"
 ```
 
+### 3) Start infrastructure and build index
+
+```bash
+make start-qdrant
+python3 research/scripts/run_full_pipeline.py --setup --linker-model krissbert
+```
+
+### 4) Run core services (optional but recommended for annotation workflow)
+
+- API service docs and startup instructions: `research/scripts/api/API_README.md`
+- Frontend UI docs and startup instructions: `frontend/README.md`
 
 ---
 
@@ -169,7 +188,8 @@ snomed-ct-entity-linking-project/
 │   ├── results/                             # Pipeline outputs
 │   │   ├── stage1_output/
 │   │   ├── stage2_output/
-│   │   └── stage3_output/
+│   │   ├── stage3_output/
+│   │   └── reranked/                        # Reranking experiment results
 │   │
 │   └── scripts/
 │       ├── config.py                        # Configuration loader with validation
@@ -203,13 +223,28 @@ snomed-ct-entity-linking-project/
 │       │   ├── index_qdrant_krissbert.py    # Build KRISSBERT vector index
 │       │   └── index_qdrant_sapbert_meanpool.py
 │       │
-│       ├── concept_id_verification_agent/   # Stage 3: LLM Verification
-│       │   ├── run_verification.py          # Stage 3 orchestrator
+│       ├── concept_id_verification_agent/   # Stage 3a: LLM Verification
+│       │   ├── run_verification.py          # Verification orchestrator
 │       │   ├── agent.py                     # Verification agent logic
 │       │   ├── tools.py                     # SNOMED lookup tools for the agent
 │       │   └── __init__.py
 │       │
-│       ├── evaluation.py                    # Core IoU evaluation (competition metric)
+│       ├── agentic_reranker/                # Stage 3b: LLM Reranking
+│       │   ├── agent.py                     # Reranking agent + system prompt
+│       │   ├── config.py                    # RerankerConfig
+│       │   ├── tools.py                     # submit_reranking tool
+│       │   ├── guidelines.py                # Annotation guidelines loader
+│       │   ├── run_reranking.py             # Batch reranking CLI
+│       │   ├── run_experiment.py            # Experiment runner with evaluation
+│       │   ├── run_sdk_experiment.py        # Claude SDK + Opus + thinking
+│       │   ├── run_instruction_tuning.py    # Policy extraction from prediction-vs-gold
+│       │   ├── eval_diff.py                 # Before vs after evaluation
+│       │   └── e2e_test.py                  # End-to-end test
+│       │
+│       ├── evaluation/                      # Evaluation utilities
+│       │   └── report_utils.py              # IoU, span, linking, combined metrics
+│       │
+│       ├── eval_iou.py                      # Core IoU evaluation (competition metric)
 │       ├── eval_miou.py                     # Macro IoU CLI
 │       ├── eval_a2kb.py                     # A2KB (end-to-end F1) CLI
 │       ├── eval_d2kb.py                     # D2KB (disambiguation precision) CLI
@@ -297,7 +332,7 @@ python research/scripts/stage_2/run_stage2_pipeline.py --text "myocardial infarc
 
 Output: `research/results/stage2_output/linked_predictions.csv`
 
-### Stage 3 (LLM Verification)
+### Stage 3a (LLM Verification)
 
 ```bash
 # Ollama (default, local)
@@ -316,7 +351,51 @@ python research/scripts/concept_id_verification_agent/run_verification.py --inpu
 python research/scripts/concept_id_verification_agent/run_verification.py --input stage2_output.csv --score-threshold 0.98
 ```
 
-By default, Stage 3 only verifies predictions in the "uncertain zone" (0.96 <= score < 0.99).
+By default, Stage 3a only verifies predictions in the "uncertain zone" (0.96 <= score < 0.99).
+
+### Stage 3b (LLM Reranking)
+
+Reranks top-k candidates using LLM reasoning with annotation guidelines and enriched SNOMED data. All candidate information is embedded in the prompt from the enriched Stage 2 CSV -- no external tool calls needed.
+
+```bash
+# Rerank 500 mentions with Anthropic API
+python research/scripts/agentic_reranker/run_experiment.py \
+    --n 500 --backend anthropic --concurrency 10
+
+# Rerank with Opus + thinking via Claude Agent SDK (run outside Claude Code)
+uv run python research/scripts/agentic_reranker/run_sdk_experiment.py \
+    --n 50 --model opus --thinking-budget 10000
+
+# Batch reranking
+python research/scripts/agentic_reranker/run_reranking.py \
+    --input data/2026-02-16-run-output/merged_dict_gatortron_krissbert_linked_enriched.csv \
+    --backend claude_code_sdk --concurrency 5
+
+# Batch reranking with learned policies
+python research/scripts/agentic_reranker/run_reranking.py \
+    --input data/2026-02-16-run-output/merged_dict_gatortron_krissbert_linked_enriched.csv \
+    --backend anthropic --concurrency 10 \
+    --policies research/results/reranked/tuning_policies.json
+
+# Evaluate reranking impact
+python research/scripts/agentic_reranker/eval_diff.py \
+    --before original_predictions.csv \
+    --after reranked_predictions.csv \
+    --gold data/test-set-gold-annotations/test_annotations_cleaned.csv
+```
+
+See the [Agentic Reranker README](research/scripts/agentic_reranker/README.md) for full documentation.
+
+### Stage 3b Instruction Tuning (Policy Extraction)
+
+```bash
+python research/scripts/agentic_reranker/run_instruction_tuning.py \
+    --predictions data/2026-02-16-run-output/merged_dict_gatortron_krissbert_linked_enriched.csv \
+    --gold data/test-set-gold-annotations/test_annotations_cleaned.csv \
+    --n 200 --backend anthropic --concurrency 10 \
+    --output-insights research/results/reranked/tuning_insights_raw.jsonl \
+    --output-policies research/results/reranked/tuning_policies.json
+```
 
 ### Setup and Indexing
 
@@ -348,7 +427,7 @@ This will:
 
 
 
-### Stage 3: Verification Backends
+### Stage 3a: Verification Backends
 
 | Backend | Flag | API Key | Notes |
 |---------|------|---------|-------|
@@ -357,7 +436,15 @@ This will:
 | **Anthropic** | `--verify-backend anthropic` | `ANTHROPIC_API_KEY` | Claude models |
 | **NVIDIA NIM** | `--verify-backend nvidia` | `NVIDIA_API_KEY` | Free API at https://build.nvidia.com |
 
----
+### Stage 3b: Reranking Backends
+
+| Backend | Flag | API Key | Notes |
+|---------|------|---------|-------|
+| **Claude Agent SDK** (CLI default in `run_reranking.py`) | `--backend claude_code_sdk` | Local Claude | Supports extended thinking; run outside Claude Code |
+| **Anthropic** | `--backend anthropic` | `ANTHROPIC_API_KEY` | Claude models |
+| **Ollama** | `--backend ollama` | None (local) | Requires `ollama serve` running locally |
+| **OpenAI** | `--backend openai` | `OPENAI_API_KEY` | GPT-4o, etc. |
+| **NVIDIA NIM** | `--backend nvidia` | `NVIDIA_API_KEY` | Free API at https://build.nvidia.com |
 
 ---
 
@@ -407,4 +494,25 @@ python research/scripts/eval_topk.py \
 ```
 
 Reports both end-to-end metrics (over all gold mentions) and linking-only metrics (conditioned on correct spans).
-Reports both end-to-end metrics (over all gold mentions) and linking-only metrics (conditioned on correct spans).
+
+### Evaluation Report
+
+Generates a comprehensive HTML report with IoU, span, linking, and combined metrics:
+
+```bash
+python research/scripts/generate_eval_report.py \
+    --pred research/results/stage2_output/linked_predictions.csv \
+    --gold data/test-set-gold-annotations/test_annotations_cleaned.csv
+```
+
+### Reranking Evaluation
+
+Compare metrics before vs after reranking with per-mention analysis (improved/degraded/unchanged):
+
+```bash
+python research/scripts/agentic_reranker/eval_diff.py \
+    --before original_predictions.csv \
+    --after reranked_predictions.csv \
+    --gold data/test-set-gold-annotations/test_annotations_cleaned.csv \
+    --output diff_report.json
+```

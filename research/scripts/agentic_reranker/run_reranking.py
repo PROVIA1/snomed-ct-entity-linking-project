@@ -17,7 +17,7 @@ No external SNOMED tools are needed - all data comes from the CSV.
 
 Usage:
     # Batch mode - rerank all mentions
-    python run_reranking.py --input enriched_stage2_output.csv --backend anthropic
+    python run_reranking.py --input enriched_stage2_output.csv --backend claude_code_sdk
 
     # Small test run
     python run_reranking.py --input enriched_stage2_output.csv \\
@@ -26,6 +26,10 @@ Usage:
     # Resume from specific row
     python run_reranking.py --input enriched_stage2_output.csv \\
         --start-row 500 --batch-size 100
+
+    # Use instruction-tuned policies
+    python run_reranking.py --input enriched_stage2_output.csv \\
+        --policies research/results/reranked/tuning_policies.json
 """
 
 from __future__ import annotations
@@ -289,6 +293,11 @@ def mentions_to_reranked_dataframe(mentions: list[dict]) -> pd.DataFrame:
     """Convert reranked mentions to a DataFrame compatible with eval_topk.py.
 
     Output columns include both eval_topk-compatible columns and diagnostic columns.
+
+    Handles three actions:
+    - rerank: standard reordering (concept_id = reranked top-1)
+    - drop: concept_id = "", action = "drop"
+    - modify_span: updated start/end/mention, original preserved
     """
     rows = []
 
@@ -298,34 +307,80 @@ def mentions_to_reranked_dataframe(mentions: list[dict]) -> pd.DataFrame:
         original_top1 = candidates[0].get("concept_id") if candidates else None
         original_cand_ids = [c.get("concept_id", "") for c in candidates]
 
-        # Reranked data
-        ranked_ids = reranking.get("ranked_concept_ids", original_cand_ids)
-        reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
+        action = reranking.get("action", "rerank")
         was_reranked = bool(reranking)
         changed = reranking.get("changed", False)
 
-        row = {
-            # Keys (eval_topk-compatible)
-            "note_id": m["note_id"],
-            "start": m["start"],
-            "end": m["end"],
-            "mention": m["mention"],
-            # Reranked top-1
-            "concept_id": reranked_top1,
-            # Reranked full ordering (pipe-delimited)
-            "concept_candidates": "|".join(ranked_ids),
-            # Original top score (preserve for filtering)
-            "score": m.get("top_score", 0),
-            # Diagnostic columns
-            "original_concept_id": original_top1,
-            "original_concept_candidates": "|".join(original_cand_ids),
-            "was_reranked": was_reranked,
-            "rerank_changed_top1": changed,
-            "rerank_confidence": reranking.get("confidence"),
-            "rerank_reasoning": reranking.get("reasoning"),
-            "rerank_turns_used": reranking.get("turns_used", 0),
-            "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
-        }
+        if action == "drop":
+            row = {
+                "note_id": m["note_id"],
+                "start": m["start"],
+                "end": m["end"],
+                "mention": m["mention"],
+                "concept_id": "",
+                "concept_candidates": "",
+                "score": m.get("top_score", 0),
+                "original_concept_id": original_top1,
+                "original_concept_candidates": "|".join(original_cand_ids),
+                "was_reranked": was_reranked,
+                "rerank_changed_top1": changed,
+                "rerank_confidence": reranking.get("confidence"),
+                "rerank_reasoning": reranking.get("reasoning"),
+                "rerank_turns_used": reranking.get("turns_used", 0),
+                "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
+                "action": "drop",
+                "drop_reason": reranking.get("drop_reason", ""),
+            }
+        elif action == "modify_span":
+            ranked_ids = reranking.get("ranked_concept_ids", original_cand_ids)
+            reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
+            modified_span = reranking.get("modified_span", {})
+
+            row = {
+                "note_id": m["note_id"],
+                "start": modified_span.get("new_start", m["start"]),
+                "end": modified_span.get("new_end", m["end"]),
+                "mention": modified_span.get("new_mention_text", m["mention"]),
+                "concept_id": reranked_top1,
+                "concept_candidates": "|".join(ranked_ids),
+                "score": m.get("top_score", 0),
+                "original_concept_id": original_top1,
+                "original_concept_candidates": "|".join(original_cand_ids),
+                "original_start": m["start"],
+                "original_end": m["end"],
+                "original_mention": m["mention"],
+                "was_reranked": was_reranked,
+                "rerank_changed_top1": changed,
+                "rerank_confidence": reranking.get("confidence"),
+                "rerank_reasoning": reranking.get("reasoning"),
+                "rerank_turns_used": reranking.get("turns_used", 0),
+                "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
+                "action": "modify_span",
+            }
+        else:
+            # Default: rerank
+            ranked_ids = reranking.get("ranked_concept_ids", original_cand_ids)
+            reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
+
+            row = {
+                "note_id": m["note_id"],
+                "start": m["start"],
+                "end": m["end"],
+                "mention": m["mention"],
+                "concept_id": reranked_top1,
+                "concept_candidates": "|".join(ranked_ids),
+                "score": m.get("top_score", 0),
+                "original_concept_id": original_top1,
+                "original_concept_candidates": "|".join(original_cand_ids),
+                "was_reranked": was_reranked,
+                "rerank_changed_top1": changed,
+                "rerank_confidence": reranking.get("confidence"),
+                "rerank_reasoning": reranking.get("reasoning"),
+                "rerank_turns_used": reranking.get("turns_used", 0),
+                "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
+                "action": "rerank",
+            }
+
         rows.append(row)
 
     return pd.DataFrame(rows)
@@ -445,6 +500,10 @@ async def rerank_mentions(
                 "original_top1": result.original_top1,
                 "reranked_top1": result.reranked_top1,
                 "changed": result.changed,
+                "action": result.action,
+                "dropped": result.dropped,
+                "drop_reason": result.drop_reason,
+                "modified_span": result.modified_span,
             }
 
         # Auto-save checkpoint
@@ -485,14 +544,24 @@ def main() -> None:
         choices=["claude_code_sdk", "anthropic", "ollama", "nvidia", "openai"],
         help="LLM backend (default: claude_code_sdk - uses local Claude Code subscription)",
     )
-    parser.add_argument("--model", "-m", type=str, default=None,
-        help="Model name (default: ANTHROPIC_MODEL env var, then claude-sonnet-4-20250514)")
+    parser.add_argument(
+        "--model", "-m", type=str, default=None,
+        help="Model name override (otherwise backend-specific default is used)",
+    )
     parser.add_argument("--top-k", type=int, default=5, help="Candidates per mention (default: 5)")
     parser.add_argument("--concurrency", type=int, default=5, help="Parallel API calls (default: 5)")
     parser.add_argument("--max-tokens", type=int, default=4096, help="Max output tokens (default: 4096)")
     parser.add_argument("--thinking-budget", type=int, default=0,
         help="Extended thinking budget in tokens. 0=disabled (default: 0)")
     parser.add_argument("--max-rerankings", type=int, default=None, help="Cap for cost control")
+    parser.add_argument(
+        "--prompts-dir", type=Path, default=None,
+        help="Override prompt templates directory",
+    )
+    parser.add_argument(
+        "--policies", type=Path, default=None,
+        help="Path to learned policies JSON from instruction tuning",
+    )
 
     # Batching
     parser.add_argument("--batch-size", type=int, default=None, help="Rows to process per batch")
@@ -530,6 +599,8 @@ def main() -> None:
         concurrency=args.concurrency,
         max_tokens=args.max_tokens,
         thinking_budget=args.thinking_budget,
+        prompts_dir=args.prompts_dir,
+        policies_path=args.policies,
         autosave_interval=args.autosave_interval if args.autosave_interval > 0 else 100,
     )
 
@@ -543,6 +614,10 @@ def main() -> None:
     print("=" * 60)
     print(f"\nInput: {input_path}")
     print(f"Output: {output_path}")
+    if args.prompts_dir:
+        print(f"Prompt templates: {args.prompts_dir}")
+    if args.policies:
+        print(f"Policies file: {args.policies}")
 
     # Load data
     print("\nLoading enriched Stage 2 output...")

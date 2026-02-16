@@ -10,6 +10,11 @@ the Stage 2 enriched CSV. No external SNOMED tools are needed. The only tool is
 submit_reranking. This means the agent completes in 1 turn (analyze + submit),
 dramatically reducing API calls and latency.
 
+The tool supports three actions:
+- rerank (default): reorder candidates
+- drop: remove prediction entirely (not a real entity)
+- modify_span: correct span boundaries + rerank
+
 See tdds/RERANKER_DESIGN_NOTES.md for rationale.
 
 Reuses the LLM backend hierarchy from the verification agent.
@@ -48,6 +53,7 @@ from concept_id_verification_agent.agent import (
 from .config import RerankerConfig
 from .tools import RERANKING_TOOL_DEFINITIONS, get_reranking_tool_handlers
 from .guidelines import load_annotation_guidelines
+from .prompts import load_prompt_template
 
 
 # ============================================================================
@@ -97,6 +103,10 @@ class RerankingResult:
     original_top1: Optional[str] = None
     reranked_top1: Optional[str] = None
     changed: bool = False
+    action: str = "rerank"  # "rerank" | "drop" | "modify_span"
+    dropped: bool = False
+    drop_reason: Optional[str] = None
+    modified_span: Optional[dict] = None  # {new_start, new_end, new_mention_text}
 
 
 # ============================================================================
@@ -202,99 +212,61 @@ def format_enriched_candidates(candidates: list[dict], limit: int = 5) -> str:
 # ============================================================================
 
 
-def build_system_prompt(guidelines_dir: Optional[Path] = None) -> str:
-    """Build the system prompt with baked-in annotation guidelines."""
+def _load_policies_text(policies_path: Optional[Path]) -> str:
+    """Load policies from JSON file and format as markdown for the system prompt."""
+    if not policies_path or not policies_path.exists():
+        return ""
+
+    try:
+        data = json.loads(policies_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return ""
+
+    policies = data.get("policies", [])
+    if not policies:
+        return ""
+
+    lines = ["## Learned Policies (from instruction tuning)", ""]
+    lines.append("Apply these rules when making reranking decisions:")
+    lines.append("")
+    for p in policies:
+        pid = p.get("id", "?")
+        category = p.get("category", "other")
+        rule = p.get("rule", "")
+        freq = p.get("frequency", 0)
+        lines.append(f"- **[{pid}] ({category}, freq={freq})**: {rule}")
+
+    return "\n".join(lines)
+
+
+def build_system_prompt(
+    guidelines_dir: Optional[Path] = None,
+    prompts_dir: Optional[Path] = None,
+    policies_path: Optional[Path] = None,
+) -> str:
+    """Build the system prompt with baked-in annotation guidelines and policies.
+
+    Args:
+        guidelines_dir: Override path to annotation guidelines directory.
+        prompts_dir: Override path to prompt templates directory.
+        policies_path: Path to policies JSON from instruction tuning.
+
+    Returns:
+        Formatted system prompt string.
+    """
     guidelines_text = load_annotation_guidelines(guidelines_dir)
+    policies_text = _load_policies_text(policies_path)
 
-    return f"""You are an expert medical coder specializing in SNOMED CT concept assignment.
-
-Your task is to RERANK a list of candidate SNOMED concepts for a clinical text mention.
-You will receive the mention text, its clinical context, and a ranked list of candidates
-from an embedding-based linker WITH FULL ENRICHMENT DATA (synonyms, definitions, parent
-concepts, and defining relationships). Your job is to produce a better ordering.
-
-## CRITICAL REQUIREMENT
-You MUST call `submit_reranking` with your reranked list of concept IDs. This is MANDATORY.
-- DO NOT end your response with just text. You MUST call the submit_reranking tool.
-- After analyzing the candidates, call `submit_reranking` with all concept IDs ordered best-to-worst.
-- The task is NOT complete until you call submit_reranking.
-
-## Annotation Guidelines
-
-The following guidelines define how entities should be annotated and linked to SNOMED CT
-concepts. Use these to inform your reranking decisions, especially entity category definitions.
-
-{guidelines_text}
-
-## Reranking Principles
-
-1. **Prefer the embedding model's ranking unless you have strong evidence otherwise.**
-   The embedding model is usually correct. Only reorder when you find clear reasons.
-
-2. **Entity category match is critical.** If the mention is a clinical finding, the
-   concept should have a (finding) or (disorder) semantic tag, not (procedure) or
-   (body structure). Mismatched categories are the most common error.
-
-3. **Specificity level matters.** The concept should match the specificity of the mention.
-   "chest pain" should map to "Chest pain (finding)" not "Pain (finding)" (too general)
-   or "Acute chest pain (finding)" (too specific unless context supports it).
-
-4. **Clinical context determines meaning.** A generic term like "tender" in an abdominal
-   exam section should map to "Abdominal tenderness" not generic "Tenderness".
-
-5. **SNOMED hierarchy helps disambiguate.** Use the parent concepts and defining
-   relationships provided for each candidate to understand how concepts relate.
-
-6. **Synonyms reveal coverage.** Check if the mention text matches a synonym of
-   any candidate - direct synonym matches are strong signals.
-
-7. **Definitions clarify scope.** When available, definitions help distinguish
-   between concepts with similar names but different meanings.
-
-## Information Available
-
-All information needed for reranking is provided in the candidate list:
-- Fully Specified Name (FSN) with semantic tag
-- Embedding similarity score (0-1)
-- Synonyms (alternative terms for the concept)
-- Text definition (when available in SNOMED)
-- Parent concepts (is-a hierarchy)
-- Defining relationships (role-value pairs like Method, Procedure site, etc.)
-
-You have all the information you need. Analyze the candidates and call submit_reranking.
-"""
+    template = load_prompt_template("system_prompt", prompts_dir=prompts_dir)
+    return template.format(
+        guidelines_text=guidelines_text,
+        policies_text=policies_text,
+    )
 
 
-# ============================================================================
-# USER PROMPT
-# ============================================================================
-
-USER_PROMPT_TEMPLATE = """Please rerank the SNOMED candidate concepts for this mention:
-
-## Mention
-- **Text**: "{mention}"
-- **Note ID**: {note_id}
-- **Position**: characters {start}-{end}
-- **Section/Entity Type**: {entity_type}
-
-## Clinical Context
-...{left_context} **[{mention}]** {right_context}...
-
-## Candidates (from embedding-based linker, current ranking)
-
-{candidates_text}
-
----
-
-Analyze the candidates using the enrichment data provided above and determine the best ordering. Consider:
-1. Does each candidate's semantic tag match the entity type?
-2. Is the specificity level appropriate for the mention?
-3. Does the clinical context support or contradict any candidate?
-4. Do the parent concepts or defining relationships help disambiguate?
-5. Does the mention text match any candidate's synonyms directly?
-
-Call `submit_reranking` with ALL {n_candidates} concept IDs ordered from best match to worst match.
-"""
+def _load_user_prompt_template(prompts_dir: Optional[Path] = None) -> str:
+    """Load the user prompt template from file."""
+    return load_prompt_template("user_prompt", prompts_dir=prompts_dir)
 
 
 # ============================================================================
@@ -356,8 +328,17 @@ class RerankingAgent:
                     "Use 'anthropic', 'ollama', 'nvidia', 'openai', or 'claude_code_sdk'"
                 )
 
-        # Build system prompt with guidelines
-        self.system_prompt = build_system_prompt(self.config.guidelines_dir)
+        # Build system prompt with guidelines and policies
+        self.system_prompt = build_system_prompt(
+            guidelines_dir=self.config.guidelines_dir,
+            prompts_dir=self.config.prompts_dir,
+            policies_path=self.config.policies_path,
+        )
+
+        # Load user prompt template
+        self._user_prompt_template = _load_user_prompt_template(
+            prompts_dir=self.config.prompts_dir,
+        )
 
     def rerank_sync(self, input_data: RerankingInput) -> RerankingResult:
         """Synchronous reranking (for simple use cases)."""
@@ -405,7 +386,7 @@ class RerankingAgent:
         candidates_text = format_enriched_candidates(
             input_data.candidates, limit=input_data.top_k
         )
-        user_message = USER_PROMPT_TEMPLATE.format(
+        user_message = self._user_prompt_template.format(
             mention=input_data.mention,
             note_id=input_data.note_id,
             start=input_data.start,
@@ -426,6 +407,10 @@ class RerankingAgent:
             {
                 "type": "object",
                 "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["rerank", "drop", "modify_span"],
+                    },
                     "ranked_concept_ids": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -434,20 +419,38 @@ class RerankingAgent:
                     "confidence": {
                         "type": "string",
                         "enum": ["high", "medium", "low"],
-                        "description": "Confidence in the reranked ordering.",
+                        "description": "Confidence in the decision.",
                     },
                     "reasoning": {
                         "type": "string",
-                        "description": "Brief explanation of the ordering.",
+                        "description": "Brief explanation of the decision.",
+                    },
+                    "modified_span": {
+                        "type": "object",
+                        "properties": {
+                            "new_start": {"type": "integer"},
+                            "new_end": {"type": "integer"},
+                            "new_mention_text": {"type": "string"},
+                        },
+                        "required": ["new_start", "new_end", "new_mention_text"],
+                    },
+                    "drop_reason": {
+                        "type": "string",
+                        "enum": [
+                            "not_a_clinical_entity",
+                            "span_detection_error",
+                            "duplicate_annotation",
+                            "other",
+                        ],
                     },
                 },
-                "required": ["ranked_concept_ids", "confidence", "reasoning"],
+                "required": ["action", "confidence", "reasoning"],
             },
         )
         async def submit_reranking_handler(args: dict[str, Any]) -> dict[str, Any]:
             result_holder.update(args)
             return {
-                "content": [{"type": "text", "text": "Reranking submitted successfully."}]
+                "content": [{"type": "text", "text": "Decision submitted successfully."}]
             }
 
         reranker_server = create_sdk_mcp_server(
@@ -494,19 +497,9 @@ class RerankingAgent:
 
         # Extract result
         if result_holder:
-            ranked_ids = result_holder.get("ranked_concept_ids", [])
-            ranked_ids = _validate_ranking(ranked_ids, original_ids)
-            reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
-
-            return RerankingResult(
-                ranked_concept_ids=ranked_ids,
-                confidence=result_holder.get("confidence"),
-                reasoning=result_holder.get("reasoning"),
-                turns_used=turns,
-                tools_called=tools_called,
-                original_top1=original_top1,
-                reranked_top1=reranked_top1,
-                changed=reranked_top1 != original_top1,
+            return _build_result_from_tool_output(
+                result_holder, original_ids, original_top1, turns, tools_called,
+                input_data.note_text,
             )
 
         # Fallback: submit_reranking was never called
@@ -548,7 +541,7 @@ class RerankingAgent:
             input_data.candidates, limit=input_data.top_k
         )
 
-        user_message = USER_PROMPT_TEMPLATE.format(
+        user_message = self._user_prompt_template.format(
             mention=input_data.mention,
             note_id=input_data.note_id,
             start=input_data.start,
@@ -585,8 +578,9 @@ class RerankingAgent:
                         "role": "user",
                         "content": (
                             "You MUST call `submit_reranking` now to complete this task. "
-                            "Order all candidate concept IDs from best to worst match "
-                            "and submit your reranking decision."
+                            "Choose action='rerank' to reorder candidates, "
+                            "action='drop' to remove a non-entity, or "
+                            "action='modify_span' to fix span boundaries."
                         ),
                     }
                 )
@@ -609,19 +603,20 @@ class RerankingAgent:
 
                 # Terminal tool: submit_reranking
                 if tool_name == "submit_reranking":
-                    ranked_ids = result.get("ranked_concept_ids", [])
-                    ranked_ids = _validate_ranking(ranked_ids, original_ids)
-                    reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
+                    if "error" in result:
+                        # Validation error — feed back to agent
+                        tool_results.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": tool_id,
+                                "content": json.dumps(result, indent=2),
+                            }
+                        )
+                        continue
 
-                    return RerankingResult(
-                        ranked_concept_ids=ranked_ids,
-                        confidence=result.get("confidence"),
-                        reasoning=result.get("reasoning"),
-                        turns_used=turns,
-                        tools_called=tools_called,
-                        original_top1=original_top1,
-                        reranked_top1=reranked_top1,
-                        changed=reranked_top1 != original_top1,
+                    return _build_result_from_tool_output(
+                        result, original_ids, original_top1, turns, tools_called,
+                        input_data.note_text,
                     )
 
                 # Non-terminal tool result (shouldn't happen with current setup)
@@ -692,6 +687,89 @@ class RerankingAgent:
 # ============================================================================
 # HELPERS
 # ============================================================================
+
+
+def _build_result_from_tool_output(
+    tool_output: dict[str, Any],
+    original_ids: list[str],
+    original_top1: Optional[str],
+    turns: int,
+    tools_called: list[str],
+    note_text: str = "",
+) -> RerankingResult:
+    """Build a RerankingResult from submit_reranking tool output.
+
+    Handles all three actions: rerank, drop, modify_span.
+    """
+    action = tool_output.get("action", "rerank")
+
+    if action == "drop":
+        return RerankingResult(
+            ranked_concept_ids=[],
+            confidence=tool_output.get("confidence"),
+            reasoning=tool_output.get("reasoning"),
+            turns_used=turns,
+            tools_called=tools_called,
+            original_top1=original_top1,
+            reranked_top1=None,
+            changed=True,
+            action="drop",
+            dropped=True,
+            drop_reason=tool_output.get("drop_reason"),
+        )
+
+    elif action == "modify_span":
+        ranked_ids = tool_output.get("ranked_concept_ids", [])
+        ranked_ids = _validate_ranking(ranked_ids, original_ids)
+        reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
+
+        modified_span = tool_output.get("modified_span")
+        # Validate span text matches note_text if available
+        if modified_span and note_text:
+            ns = modified_span.get("new_start", 0)
+            ne = modified_span.get("new_end", 0)
+            expected_text = note_text[ns:ne]
+            claimed_text = modified_span.get("new_mention_text", "")
+            if expected_text != claimed_text:
+                # Log mismatch but don't fail — the agent may still be useful
+                import sys as _sys
+                print(
+                    f"WARNING: modify_span text mismatch: "
+                    f"note_text[{ns}:{ne}]={expected_text!r} != "
+                    f"new_mention_text={claimed_text!r}",
+                    file=_sys.stderr,
+                )
+
+        return RerankingResult(
+            ranked_concept_ids=ranked_ids,
+            confidence=tool_output.get("confidence"),
+            reasoning=tool_output.get("reasoning"),
+            turns_used=turns,
+            tools_called=tools_called,
+            original_top1=original_top1,
+            reranked_top1=reranked_top1,
+            changed=reranked_top1 != original_top1 or modified_span is not None,
+            action="modify_span",
+            modified_span=modified_span,
+        )
+
+    else:
+        # Default: rerank
+        ranked_ids = tool_output.get("ranked_concept_ids", [])
+        ranked_ids = _validate_ranking(ranked_ids, original_ids)
+        reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
+
+        return RerankingResult(
+            ranked_concept_ids=ranked_ids,
+            confidence=tool_output.get("confidence"),
+            reasoning=tool_output.get("reasoning"),
+            turns_used=turns,
+            tools_called=tools_called,
+            original_top1=original_top1,
+            reranked_top1=reranked_top1,
+            changed=reranked_top1 != original_top1,
+            action="rerank",
+        )
 
 
 def _validate_input(input_data: RerankingInput) -> None:
