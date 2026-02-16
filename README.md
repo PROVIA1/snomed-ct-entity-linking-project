@@ -313,8 +313,58 @@ python research/scripts/mention_detection/Gliner/eval_nervaluate_gliner.py \
   --test_json research/data/gliner_data/test.json \
   --entity_types research/data/gliner_data/entity_types.json \
   --threshold 0.5 \
-  --device cuda 
+  --device cuda
 
+```
+
+---
+
+### 5) Evaluation
+
+#### IoU Calculation
+
+Calculate the macro-averaged character IoU metric for entity linking predictions:
+
+```bash
+python research/scripts/eval_iou.py \
+  research/results/your_predictions.csv \
+  research/data/train_annotations.csv
+```
+
+#### HTML Evaluation Report
+
+Generate a comprehensive HTML report with metrics, error analysis, and document visualization:
+
+```bash
+python research/scripts/generate_eval_report.py \
+  --predictions research/results/your_predictions.csv \
+  --ground-truth research/data/train_annotations.csv \
+  --notes research/data/mimic-iv_notes_training_set.csv \
+  --output research/results/eval_report.html \
+  --title "My Evaluation Report"
+```
+
+The report includes:
+- **Overall metrics**: Macro IoU, span precision/recall/F1, linking accuracy
+- **Stage 1 metrics**: Mention detection performance (TP/FP/FN)
+- **Stage 2 metrics**: Concept linking accuracy for matched spans
+- **Document viewer**: Interactive visualization with highlighted spans
+- **Error analysis**: Sample errors grouped by type (wrong concept, missed span, extra prediction)
+
+Optional arguments:
+- `--terms`: Path to SNOMED terms parquet for human-readable concept names
+- `--context-window`: Characters of context in compact view (default: 100)
+- `--extended-context`: Characters of context in expanded view (default: 300)
+- `--n-examples`: Maximum error examples to show (default: 200)
+
+---
+
+### 6) Running Tests
+
+Run the unit tests to verify the evaluation utilities:
+
+```bash
+pytest tests/test_report_utils.py -v
 ```
 
 
