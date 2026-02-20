@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
@@ -41,12 +42,14 @@ from concept_id_verification_agent.agent import (
     OllamaBackend,
     NVIDIABackend,
     OpenAIBackend,
+    GeminiBackend,
     extract_context,
     convert_tools_to_openai_format,
     DEFAULT_MODEL,
     DEFAULT_OLLAMA_MODEL,
     DEFAULT_NVIDIA_MODEL,
     DEFAULT_OPENAI_MODEL,
+    DEFAULT_GEMINI_MODEL,
     MAX_TURNS,
     DEFAULT_TOPK,
 )
@@ -89,6 +92,8 @@ class RerankingInput:
     note_text: str
     start: int
     end: int
+    left_context: Optional[str] = None
+    right_context: Optional[str] = None
     entity_type: Optional[str] = None
     top_k: int = DEFAULT_TOPK
 
@@ -109,6 +114,9 @@ class RerankingResult:
     dropped: bool = False
     drop_reason: Optional[str] = None
     modified_span: Optional[dict] = None  # {new_start, new_end, new_mention_text}
+    input_tokens: int = 0
+    output_tokens: int = 0
+    estimated_cost_usd: float = 0.0
 
 
 # ============================================================================
@@ -229,22 +237,72 @@ def _load_policies_text(policies_path: Optional[Path]) -> str:
         return ""
 
     lines = ["## Learned Policies (from instruction tuning)", ""]
-    lines.append("Apply these rules when making reranking decisions:")
+    lines.append("Apply these high-priority rules when ranking candidates:")
     lines.append("")
-    for p in policies:
+    for p in policies[:40]:
         pid = p.get("id", "?")
         category = p.get("category", "other")
         rule = p.get("rule", "")
-        freq = p.get("frequency", 0)
-        lines.append(f"- **[{pid}] ({category}, freq={freq})**: {rule}")
+        lines.append(f"- [{pid}/{category}] {rule}")
 
     return "\n".join(lines)
+
+
+def _densify_guidelines_text(text: str) -> str:
+    """Compress guideline text into directive-dense lines for prompt efficiency."""
+    if not text:
+        return text
+
+    seen: set[str] = set()
+    out: list[str] = []
+    in_code = False
+    keep_next_after_heading = 0
+
+    for raw in text.splitlines():
+        line = " ".join(raw.strip().split())
+        if not line:
+            continue
+
+        if line.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if line.startswith("|"):
+            continue
+
+        if line.startswith("#"):
+            heading = f"## {line.lstrip('#').strip()}"
+            if heading and heading not in seen:
+                out.append(heading)
+                seen.add(heading)
+            keep_next_after_heading = 1
+            continue
+
+        if keep_next_after_heading > 0:
+            if line not in seen:
+                out.append(line)
+                seen.add(line)
+            keep_next_after_heading -= 1
+            continue
+
+        is_bullet = line.startswith(("- ", "* ")) or re.match(r"^\d+\.", line) is not None
+        has_mapping = "->" in line
+
+        if is_bullet or has_mapping:
+            if line not in seen:
+                out.append(line)
+                seen.add(line)
+
+    dense = "\n".join(out).strip()
+    return dense or text
 
 
 def build_system_prompt(
     guidelines_dir: Optional[Path] = None,
     prompts_dir: Optional[Path] = None,
     policies_path: Optional[Path] = None,
+    max_chars: int = 20000,
 ) -> str:
     """Build the system prompt with baked-in annotation guidelines and policies.
 
@@ -252,18 +310,41 @@ def build_system_prompt(
         guidelines_dir: Override path to annotation guidelines directory.
         prompts_dir: Override path to prompt templates directory.
         policies_path: Path to policies JSON from instruction tuning.
+        max_chars: Maximum final system prompt length in characters.
 
     Returns:
         Formatted system prompt string.
     """
-    guidelines_text = load_annotation_guidelines(guidelines_dir)
+    guidelines_text = _densify_guidelines_text(
+        load_annotation_guidelines(guidelines_dir)
+    )
     policies_text = _load_policies_text(policies_path)
 
     template = load_prompt_template("system_prompt", prompts_dir=prompts_dir)
-    return template.format(
+    base_prompt = template.format(
+        guidelines_text="",
+        policies_text=policies_text,
+    )
+
+    guidelines_budget = max(0, max_chars - len(base_prompt))
+    if len(guidelines_text) > guidelines_budget:
+        trunc_notice = (
+            "\n\n[Guidelines truncated for prompt size/cost control; "
+            "prioritize explicit rules and learned policies above.]"
+        )
+        keep = max(0, guidelines_budget - len(trunc_notice))
+        guidelines_text = guidelines_text[:keep] + trunc_notice
+
+    prompt = template.format(
         guidelines_text=guidelines_text,
         policies_text=policies_text,
     )
+
+    if len(prompt) > max_chars:
+        # Defensive fallback: ensure hard cap even if policies push prompt over budget.
+        prompt = prompt[:max_chars]
+
+    return prompt
 
 
 def _load_user_prompt_template(prompts_dir: Optional[Path] = None) -> str:
@@ -280,7 +361,7 @@ class RerankingAgent:
     """LLM-based agent for reranking SNOMED candidate concepts.
 
     Supports two backend modes:
-    - API backends (anthropic, ollama, nvidia, openai): uses LLMBackend + manual agent loop
+    - API backends (anthropic, ollama, nvidia, openai, gemini): uses LLMBackend + manual agent loop
     - claude_code_sdk: uses Claude Code SDK with local subscription (no API key needed)
 
     Uses a single tool (submit_reranking) since all candidate data is
@@ -306,6 +387,8 @@ class RerankingAgent:
                 default_model = DEFAULT_NVIDIA_MODEL
             elif backend == "openai":
                 default_model = DEFAULT_OPENAI_MODEL
+            elif backend == "gemini":
+                default_model = DEFAULT_GEMINI_MODEL
             else:
                 default_model = DEFAULT_MODEL
 
@@ -324,10 +407,12 @@ class RerankingAgent:
                 self.backend = NVIDIABackend(model=self.model)
             elif backend == "openai":
                 self.backend = OpenAIBackend(model=self.model)
+            elif backend == "gemini":
+                self.backend = GeminiBackend(model=self.model)
             else:
                 raise ValueError(
                     f"Unknown backend: {backend}. "
-                    "Use 'anthropic', 'ollama', 'nvidia', 'openai', or 'claude_code_sdk'"
+                    "Use 'anthropic', 'ollama', 'nvidia', 'openai', 'gemini', or 'claude_code_sdk'"
                 )
 
         # Build system prompt with guidelines and policies
@@ -335,6 +420,7 @@ class RerankingAgent:
             guidelines_dir=self.config.guidelines_dir,
             prompts_dir=self.config.prompts_dir,
             policies_path=self.config.policies_path,
+            max_chars=self.config.system_prompt_max_chars,
         )
 
         # Load user prompt template
@@ -378,27 +464,45 @@ class RerankingAgent:
 
     def _build_cache_key(self, input_data: RerankingInput) -> str:
         """Build deterministic cache key for a reranking request."""
+        left_ctx, right_ctx = self._resolve_context(input_data)
         payload = {
-            "version": 1,
+            "version": 2,
             "backend": self.config.backend,
             "model": self.model,
             "max_turns": self.config.max_turns,
             "max_tokens": self.config.max_tokens,
             "thinking_budget": self.config.thinking_budget,
+            "context_window_chars": self.config.context_window_chars,
             "system_prompt": self.system_prompt,
             "user_prompt_template": self._user_prompt_template,
             "input": {
                 "mention": input_data.mention,
                 "note_id": input_data.note_id,
-                "note_text": input_data.note_text,
                 "start": input_data.start,
                 "end": input_data.end,
+                "left_context": left_ctx,
+                "right_context": right_ctx,
                 "entity_type": input_data.entity_type,
                 "top_k": input_data.top_k,
                 "candidates": input_data.candidates[: input_data.top_k],
             },
         }
         return hash_key(payload)
+
+    def _resolve_context(self, input_data: RerankingInput) -> tuple[str, str]:
+        """Resolve mention context (precomputed or extracted from note text)."""
+        if input_data.left_context is not None and input_data.right_context is not None:
+            return (
+                " ".join(input_data.left_context.split()),
+                " ".join(input_data.right_context.split()),
+            )
+
+        return extract_context(
+            input_data.note_text,
+            input_data.start,
+            input_data.end,
+            window=self.config.context_window_chars,
+        )
 
     async def _rerank_with_sdk(self, input_data: RerankingInput) -> RerankingResult:
         """Rerank using Claude Code SDK (local subscription, no API key).
@@ -427,9 +531,7 @@ class RerankingAgent:
         original_top1 = original_ids[0] if original_ids else None
 
         # Build user message
-        left_ctx, right_ctx = extract_context(
-            input_data.note_text, input_data.start, input_data.end
-        )
+        left_ctx, right_ctx = self._resolve_context(input_data)
         candidates_text = format_enriched_candidates(
             input_data.candidates, limit=input_data.top_k
         )
@@ -547,6 +649,7 @@ class RerankingAgent:
             return _build_result_from_tool_output(
                 result_holder, original_ids, original_top1, turns, tools_called,
                 input_data.note_text,
+                estimated_cost_usd=cost_usd,
             )
 
         # Fallback: submit_reranking was never called
@@ -559,10 +662,11 @@ class RerankingAgent:
             original_top1=original_top1,
             reranked_top1=original_top1,
             changed=False,
+            estimated_cost_usd=cost_usd,
         )
 
     async def _rerank_with_api(self, input_data: RerankingInput) -> RerankingResult:
-        """Rerank using API backend (Anthropic, Ollama, NVIDIA, OpenAI).
+        """Rerank using API backend (Anthropic, Ollama, NVIDIA, OpenAI, Gemini).
 
         With enriched candidates in the prompt, this typically completes in
         1 turn (analyze + submit_reranking). The loop exists as a safety net
@@ -580,9 +684,7 @@ class RerankingAgent:
         original_top1 = original_ids[0] if original_ids else None
 
         # Build user message with enriched candidates
-        left_ctx, right_ctx = extract_context(
-            input_data.note_text, input_data.start, input_data.end
-        )
+        left_ctx, right_ctx = self._resolve_context(input_data)
 
         candidates_text = format_enriched_candidates(
             input_data.candidates, limit=input_data.top_k
@@ -604,6 +706,9 @@ class RerankingAgent:
         tools_called: list[str] = []
         max_turns = self.config.max_turns
         turns = 0
+        total_input_tokens = 0
+        total_output_tokens = 0
+        total_estimated_cost_usd = 0.0
 
         # Agent loop (typically 1 turn with enriched data)
         while turns < max_turns:
@@ -614,6 +719,17 @@ class RerankingAgent:
                 tools=RERANKING_TOOL_DEFINITIONS,
                 system=self.system_prompt,
             )
+            usage = _extract_backend_usage(self.backend)
+            if usage:
+                total_input_tokens += usage.get("input_tokens", 0)
+                total_output_tokens += usage.get("output_tokens", 0)
+                total_estimated_cost_usd += _estimate_anthropic_cost_usd(
+                    model=self.model,
+                    input_tokens=usage.get("input_tokens", 0),
+                    output_tokens=usage.get("output_tokens", 0),
+                    cache_creation_input_tokens=usage.get("cache_creation_input_tokens", 0),
+                    cache_read_input_tokens=usage.get("cache_read_input_tokens", 0),
+                )
 
             # Model ended without calling a tool - prompt it
             if stop_reason == "end_turn" and not any(
@@ -664,6 +780,9 @@ class RerankingAgent:
                     return _build_result_from_tool_output(
                         result, original_ids, original_top1, turns, tools_called,
                         input_data.note_text,
+                        input_tokens=total_input_tokens,
+                        output_tokens=total_output_tokens,
+                        estimated_cost_usd=total_estimated_cost_usd,
                     )
 
                 # Non-terminal tool result (shouldn't happen with current setup)
@@ -690,6 +809,9 @@ class RerankingAgent:
             original_top1=original_top1,
             reranked_top1=original_top1,
             changed=False,
+            input_tokens=total_input_tokens,
+            output_tokens=total_output_tokens,
+            estimated_cost_usd=total_estimated_cost_usd,
         )
 
     async def rerank_batch(
@@ -716,7 +838,60 @@ class RerankingAgent:
         ) -> tuple[int, RerankingResult]:
             nonlocal completed
             async with semaphore:
-                result = await self.rerank(input_data)
+                result: Optional[RerankingResult] = None
+                last_error: Optional[Exception] = None
+
+                for attempt in range(self.config.request_retries + 1):
+                    try:
+                        result = await self.rerank(input_data)
+                        break
+                    except Exception as exc:
+                        last_error = exc
+                        if not _is_retryable_error(exc):
+                            break
+                        if attempt >= self.config.request_retries:
+                            break
+                        backoff_s = min(2 ** attempt, 20)
+                        import sys as _sys
+                        print(
+                            f"WARNING: transient rerank error for note_id={input_data.note_id} "
+                            f"pos={input_data.start}-{input_data.end} "
+                            f"(attempt {attempt + 1}/{self.config.request_retries + 1}): "
+                            f"{exc.__class__.__name__}: {exc}. Retrying in {backoff_s}s.",
+                            file=_sys.stderr,
+                        )
+                        await asyncio.sleep(backoff_s)
+
+                if result is None:
+                    import sys as _sys
+                    print(
+                        f"WARNING: rerank failed for note_id={input_data.note_id} "
+                        f"pos={input_data.start}-{input_data.end}; "
+                        f"returning original ranking. "
+                        f"Last error: {last_error.__class__.__name__ if last_error else 'UnknownError'}",
+                        file=_sys.stderr,
+                    )
+                    original_ids = [
+                        c.get("concept_id")
+                        for c in input_data.candidates[: input_data.top_k]
+                        if c.get("concept_id")
+                    ]
+                    original_top1 = original_ids[0] if original_ids else None
+                    result = RerankingResult(
+                        ranked_concept_ids=original_ids,
+                        confidence="low",
+                        reasoning=(
+                            "LLM call failed after retries; using original ordering."
+                            if last_error is not None
+                            else "LLM call failed; using original ordering."
+                        ),
+                        turns_used=0,
+                        tools_called=[],
+                        original_top1=original_top1,
+                        reranked_top1=original_top1,
+                        changed=False,
+                        action="rerank",
+                    )
                 completed += 1
                 if progress_callback:
                     progress_callback(completed, len(inputs))
@@ -743,6 +918,9 @@ def _build_result_from_tool_output(
     turns: int,
     tools_called: list[str],
     note_text: str = "",
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    estimated_cost_usd: float = 0.0,
 ) -> RerankingResult:
     """Build a RerankingResult from submit_reranking tool output.
 
@@ -763,6 +941,9 @@ def _build_result_from_tool_output(
             action="drop",
             dropped=True,
             drop_reason=tool_output.get("drop_reason"),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            estimated_cost_usd=estimated_cost_usd,
         )
 
     elif action == "modify_span":
@@ -770,22 +951,44 @@ def _build_result_from_tool_output(
         ranked_ids = _validate_ranking(ranked_ids, original_ids)
         reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
 
-        modified_span = tool_output.get("modified_span")
-        # Validate span text matches note_text if available
-        if modified_span and note_text:
-            ns = modified_span.get("new_start", 0)
-            ne = modified_span.get("new_end", 0)
-            expected_text = note_text[ns:ne]
-            claimed_text = modified_span.get("new_mention_text", "")
-            if expected_text != claimed_text:
-                # Log mismatch but don't fail — the agent may still be useful
+        modified_span_raw = tool_output.get("modified_span")
+        modified_span = modified_span_raw if isinstance(modified_span_raw, dict) else None
+        # Validate span payload and ensure span text matches note_text if available.
+        if modified_span is not None and note_text:
+            try:
+                ns = int(modified_span.get("new_start", 0))
+                ne = int(modified_span.get("new_end", 0))
+            except (TypeError, ValueError):
+                ns, ne = -1, -1
+            claimed_text = str(modified_span.get("new_mention_text", ""))
+            if ns < 0 or ne <= ns or ne > len(note_text):
                 import sys as _sys
                 print(
-                    f"WARNING: modify_span text mismatch: "
-                    f"note_text[{ns}:{ne}]={expected_text!r} != "
-                    f"new_mention_text={claimed_text!r}",
+                    "WARNING: modify_span bounds invalid; dropping span edit. "
+                    f"new_start={modified_span.get('new_start')}, "
+                    f"new_end={modified_span.get('new_end')}, "
+                    f"note_len={len(note_text)}",
                     file=_sys.stderr,
                 )
+                modified_span = None
+            else:
+                expected_text = note_text[ns:ne]
+                if expected_text != claimed_text:
+                    import sys as _sys
+                    print(
+                        "WARNING: modify_span text mismatch; dropping span edit: "
+                        f"note_text[{ns}:{ne}]={expected_text!r} != "
+                        f"new_mention_text={claimed_text!r}",
+                        file=_sys.stderr,
+                    )
+                    modified_span = None
+        elif modified_span_raw is not None and not isinstance(modified_span_raw, dict):
+            import sys as _sys
+            print(
+                f"WARNING: modify_span payload had unexpected type "
+                f"{type(modified_span_raw).__name__}; ignoring span edit.",
+                file=_sys.stderr,
+            )
 
         return RerankingResult(
             ranked_concept_ids=ranked_ids,
@@ -798,6 +1001,9 @@ def _build_result_from_tool_output(
             changed=reranked_top1 != original_top1 or modified_span is not None,
             action="modify_span",
             modified_span=modified_span,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            estimated_cost_usd=estimated_cost_usd,
         )
 
     else:
@@ -816,6 +1022,9 @@ def _build_result_from_tool_output(
             reranked_top1=reranked_top1,
             changed=reranked_top1 != original_top1,
             action="rerank",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            estimated_cost_usd=estimated_cost_usd,
         )
 
 
@@ -837,11 +1046,16 @@ def _validate_input(input_data: RerankingInput) -> None:
             "Cannot rerank without candidate concepts."
         )
 
-    if not input_data.note_text or not input_data.note_text.strip():
+    has_note_text = bool(input_data.note_text and input_data.note_text.strip())
+    has_precomputed_context = (
+        input_data.left_context is not None and input_data.right_context is not None
+    )
+
+    if not has_note_text and not has_precomputed_context:
         raise ValueError(
             f"RerankingInput.note_text is empty for mention '{input_data.mention}' "
             f"(note_id={input_data.note_id}). "
-            "The clinical note text is required to provide context for reranking."
+            "Provide note_text, or provide both left_context and right_context."
         )
 
     # Check each candidate has minimum required fields
@@ -911,6 +1125,84 @@ def _result_from_cache_payload(payload: dict[str, Any]) -> Optional[RerankingRes
             dropped=bool(payload.get("dropped", False)),
             drop_reason=payload.get("drop_reason"),
             modified_span=payload.get("modified_span"),
+            input_tokens=int(payload.get("input_tokens", 0) or 0),
+            output_tokens=int(payload.get("output_tokens", 0) or 0),
+            estimated_cost_usd=float(payload.get("estimated_cost_usd", 0.0) or 0.0),
         )
     except (TypeError, ValueError):
         return None
+
+
+def _extract_backend_usage(backend: Any) -> dict[str, int]:
+    """Extract per-request token usage from backend when available."""
+    usage = getattr(backend, "last_usage", None)
+    if not isinstance(usage, dict):
+        return {}
+    return {
+        "input_tokens": int(usage.get("input_tokens", 0) or 0),
+        "output_tokens": int(usage.get("output_tokens", 0) or 0),
+        "cache_creation_input_tokens": int(
+            usage.get("cache_creation_input_tokens", 0) or 0
+        ),
+        "cache_read_input_tokens": int(
+            usage.get("cache_read_input_tokens", 0) or 0
+        ),
+    }
+
+
+def _estimate_anthropic_cost_usd(
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_creation_input_tokens: int = 0,
+    cache_read_input_tokens: int = 0,
+) -> float:
+    """Estimate Anthropic API cost from token usage.
+
+    Pricing defaults are conservative approximations for Sonnet-class models.
+    """
+    model_l = (model or "").lower()
+
+    # USD per 1M tokens (approximate defaults)
+    in_rate = 3.0
+    out_rate = 15.0
+    cache_create_rate = in_rate * 1.25
+    cache_read_rate = in_rate * 0.10
+
+    if "haiku" in model_l:
+        in_rate = 0.8
+        out_rate = 4.0
+        cache_create_rate = in_rate * 1.25
+        cache_read_rate = in_rate * 0.10
+    elif "opus" in model_l:
+        in_rate = 15.0
+        out_rate = 75.0
+        cache_create_rate = in_rate * 1.25
+        cache_read_rate = in_rate * 0.10
+
+    total = (
+        (input_tokens / 1_000_000) * in_rate
+        + (output_tokens / 1_000_000) * out_rate
+        + (cache_creation_input_tokens / 1_000_000) * cache_create_rate
+        + (cache_read_input_tokens / 1_000_000) * cache_read_rate
+    )
+    return float(total)
+
+
+def _is_retryable_error(exc: Exception) -> bool:
+    """Heuristic classification for transient backend failures."""
+    name = exc.__class__.__name__
+    retryable_names = {
+        "APIConnectionError",
+        "APITimeoutError",
+        "RateLimitError",
+        "ConnectError",
+        "ReadTimeout",
+        "RemoteProtocolError",
+    }
+    if name in retryable_names:
+        return True
+    text = str(exc).lower()
+    if "connection error" in text or "rate_limit" in text or "timed out" in text:
+        return True
+    return False

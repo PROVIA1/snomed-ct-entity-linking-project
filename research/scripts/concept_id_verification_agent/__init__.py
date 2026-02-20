@@ -87,6 +87,7 @@ Environment Variables:
     OPENAI_API_KEY      - Required for OpenAI backend
     ANTHROPIC_API_KEY   - Required for Anthropic backend
     NVIDIA_API_KEY      - Required for NVIDIA NIM backend
+    GEMINI_API_KEY      - Required for Gemini backend
 """
 
 from .agent import (
@@ -99,6 +100,7 @@ from .agent import (
     DEFAULT_OLLAMA_MODEL,
     DEFAULT_NVIDIA_MODEL,
     DEFAULT_OPENAI_MODEL,
+    DEFAULT_GEMINI_MODEL,
 )
 from .tools import TOOL_DEFINITIONS, get_tool_handlers
 
@@ -114,4 +116,5 @@ __all__ = [
     "DEFAULT_OLLAMA_MODEL",
     "DEFAULT_NVIDIA_MODEL",
     "DEFAULT_OPENAI_MODEL",
+    "DEFAULT_GEMINI_MODEL",
 ]

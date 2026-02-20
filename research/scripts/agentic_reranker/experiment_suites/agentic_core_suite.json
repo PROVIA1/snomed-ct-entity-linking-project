@@ -1,0 +1,45 @@
+{
+  "name": "agentic_core_suite",
+  "defaults": {
+    "input_path": "research/results/reranked/test_predictions_enriched_subset.csv",
+    "gold_path": "data/test-set-gold-annotations/test_annotations_cleaned.csv",
+    "results_dir": "research/results/reranked",
+    "n": 200,
+    "offset": 0,
+    "top_k": 5,
+    "context_window_chars": 120,
+    "system_prompt_max_chars": 20000,
+    "max_tokens": 4096,
+    "thinking_budget": 0,
+    "concurrency": 3,
+    "allow_drop_action": false,
+    "max_original_score_for_top1_change": 0.986,
+    "min_confidence_for_top1_change": "high",
+    "apply_non_top1_reorders": false
+  },
+  "experiments": [
+    {
+      "name": "sonnet4_conservative",
+      "backend": "anthropic",
+      "model": "claude-sonnet-4-20250514"
+    },
+    {
+      "name": "sonnet4_conservative_more_context",
+      "backend": "anthropic",
+      "model": "claude-sonnet-4-20250514",
+      "context_window_chars": 200
+    },
+    {
+      "name": "sonnet4_medium_confidence_changes",
+      "backend": "anthropic",
+      "model": "claude-sonnet-4-20250514",
+      "min_confidence_for_top1_change": "medium"
+    },
+    {
+      "name": "sonnet4_threshold_0_98",
+      "backend": "anthropic",
+      "model": "claude-sonnet-4-20250514",
+      "rerank_score_threshold": 0.98
+    }
+  ]
+}

@@ -332,7 +332,7 @@ def main():
     parser = argparse.ArgumentParser(description="E2E test of agentic reranker")
     parser.add_argument("--n", type=int, default=5, help="Number of mentions to rerank")
     parser.add_argument("--backend", default="claude_code_sdk",
-        help="LLM backend: claude_code_sdk (default, uses local subscription), anthropic, ollama, nvidia, openai")
+        help="LLM backend: claude_code_sdk (default, uses local subscription), anthropic, ollama, nvidia, openai, gemini")
     parser.add_argument("--model", default=None,
         help="Model name (default: ANTHROPIC_MODEL env var, then claude-sonnet-4-20250514)")
     parser.add_argument("--concurrency", type=int, default=3, help="Parallel API calls")

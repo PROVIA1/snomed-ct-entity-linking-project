@@ -293,6 +293,9 @@ def mentions_to_reranked_dataframe(
     mentions: list[dict],
     allow_drop_action: bool = True,
     max_original_score_for_top1_change: Optional[float] = None,
+    max_top1_gap_for_change: Optional[float] = None,
+    min_confidence_for_top1_change: Optional[str] = None,
+    apply_non_top1_reorders: bool = True,
 ) -> pd.DataFrame:
     """Convert reranked mentions to a DataFrame compatible with eval_topk.py.
 
@@ -307,36 +310,67 @@ def mentions_to_reranked_dataframe(
     - if allow_drop_action is False, drop actions are reverted to original prediction
     - if max_original_score_for_top1_change is set, changed top-1 predictions are
       reverted when original top score is above this threshold
+    - if max_top1_gap_for_change is set, changed top-1 predictions are reverted
+      when (original top-1 score - original top-2 score) is above this threshold
+    - if min_confidence_for_top1_change is set, changed top-1 predictions are
+      reverted unless confidence >= required level (low < medium < high)
+    - if apply_non_top1_reorders is False, candidate list reorders that do not
+      change top-1 are reverted to original ordering
     """
     rows = []
+    conf_level = {"low": 0, "medium": 1, "high": 2}
+    min_conf_required = (
+        str(min_confidence_for_top1_change).strip().lower()
+        if min_confidence_for_top1_change is not None
+        else None
+    )
 
     for m in mentions:
-        reranking = m.get("reranking", {})
+        reranking_raw = m.get("reranking", {})
+        reranking = reranking_raw if isinstance(reranking_raw, dict) else {}
         candidates = m.get("candidates", [])
         original_top1 = candidates[0].get("concept_id") if candidates else None
         original_cand_ids = [c.get("concept_id", "") for c in candidates]
+        original_top1_score = float(candidates[0].get("score", 0) or 0) if candidates else 0.0
+        original_top2_score = (
+            float(candidates[1].get("score", 0) or 0) if len(candidates) > 1 else None
+        )
+        original_top1_gap = (
+            original_top1_score - original_top2_score
+            if original_top2_score is not None
+            else None
+        )
 
         action = reranking.get("action", "rerank")
         raw_action = action
         was_reranked = bool(reranking)
-        changed = reranking.get("changed", False)
         top_score = float(m.get("top_score", 0) or 0)
         guardrail_applied = False
         guardrail_reason = ""
+        ranked_ids = list(reranking.get("ranked_concept_ids", original_cand_ids))
+        if not ranked_ids:
+            ranked_ids = original_cand_ids
+        proposed_top1 = (
+            "" if action == "drop"
+            else (ranked_ids[0] if ranked_ids else original_top1)
+        )
+        changed_top1 = proposed_top1 != (original_top1 or "")
 
         if action == "drop" and not allow_drop_action:
             guardrail_applied = True
             guardrail_reason = "drop_blocked"
             action = "rerank"
-            changed = False
             reranking = {
                 **reranking,
                 "ranked_concept_ids": original_cand_ids,
                 "action": "rerank",
             }
+            ranked_ids = original_cand_ids
+            proposed_top1 = original_top1
+            changed_top1 = False
 
         if (
-            changed
+            changed_top1
             and max_original_score_for_top1_change is not None
             and top_score > max_original_score_for_top1_change
         ):
@@ -345,13 +379,99 @@ def mentions_to_reranked_dataframe(
                 f"score_gate:{top_score:.6f}>{max_original_score_for_top1_change:.6f}"
             )
             action = "rerank"
-            changed = False
             reranking = {
                 **reranking,
                 "ranked_concept_ids": original_cand_ids,
                 "action": "rerank",
                 "modified_span": None,
             }
+            ranked_ids = original_cand_ids
+            proposed_top1 = original_top1
+            changed_top1 = False
+
+        if (
+            changed_top1
+            and max_top1_gap_for_change is not None
+            and original_top1_gap is not None
+            and original_top1_gap > max_top1_gap_for_change
+        ):
+            guardrail_applied = True
+            guardrail_reason = (
+                f"gap_gate:{original_top1_gap:.6f}>{max_top1_gap_for_change:.6f}"
+            )
+            action = "rerank"
+            reranking = {
+                **reranking,
+                "ranked_concept_ids": original_cand_ids,
+                "action": "rerank",
+                "modified_span": None,
+            }
+            ranked_ids = original_cand_ids
+            proposed_top1 = original_top1
+            changed_top1 = False
+
+        conf = str(reranking.get("confidence", "") or "").strip().lower()
+        if changed_top1 and min_conf_required in conf_level:
+            if conf_level.get(conf, -1) < conf_level[min_conf_required]:
+                guardrail_applied = True
+                guardrail_reason = f"confidence_gate:{conf}<{min_conf_required}"
+                action = "rerank"
+                reranking = {
+                    **reranking,
+                    "ranked_concept_ids": original_cand_ids,
+                    "action": "rerank",
+                    "modified_span": None,
+                }
+                ranked_ids = original_cand_ids
+                proposed_top1 = original_top1
+                changed_top1 = False
+
+        if (not changed_top1) and (not apply_non_top1_reorders):
+            if ranked_ids and ranked_ids != original_cand_ids:
+                guardrail_applied = True
+                guardrail_reason = "non_top1_reorder_blocked"
+                reranking = {
+                    **reranking,
+                    "ranked_concept_ids": original_cand_ids,
+                    "action": "rerank",
+                }
+                ranked_ids = original_cand_ids
+
+        modified_span_raw = reranking.get("modified_span", {})
+        modified_span = modified_span_raw if isinstance(modified_span_raw, dict) else {}
+        has_valid_modified_span = bool(
+            modified_span
+            and modified_span.get("new_start") is not None
+            and modified_span.get("new_end") is not None
+            and modified_span.get("new_mention_text") is not None
+        )
+        if action == "modify_span" and not has_valid_modified_span:
+            guardrail_applied = True
+            guardrail_reason = "invalid_modify_span_payload"
+            action = "rerank"
+            reranking = {
+                **reranking,
+                "ranked_concept_ids": ranked_ids,
+                "action": "rerank",
+                "modified_span": None,
+            }
+            modified_span = {}
+            has_valid_modified_span = False
+
+        changed_any = changed_top1
+        if action == "modify_span" and has_valid_modified_span:
+            try:
+                new_start_i = int(modified_span.get("new_start"))
+                new_end_i = int(modified_span.get("new_end"))
+            except (TypeError, ValueError):
+                new_start_i = int(m["start"])
+                new_end_i = int(m["end"])
+            changed_any = (
+                changed_top1
+                or new_start_i != int(m["start"])
+                or new_end_i != int(m["end"])
+                or str(modified_span.get("new_mention_text", m["mention"])) != str(m["mention"])
+            )
 
         if action == "drop":
             row = {
@@ -364,10 +484,17 @@ def mentions_to_reranked_dataframe(
                 "score": m.get("top_score", 0),
                 "original_concept_id": original_top1,
                 "original_concept_candidates": "|".join(original_cand_ids),
+                "original_top1_score": original_top1_score,
+                "original_top2_score": original_top2_score,
+                "original_top1_gap": original_top1_gap,
                 "was_reranked": was_reranked,
-                "rerank_changed_top1": changed,
+                "rerank_changed_top1": changed_top1,
+                "rerank_changed_any": changed_any,
                 "rerank_confidence": reranking.get("confidence"),
                 "rerank_reasoning": reranking.get("reasoning"),
+                "rerank_input_tokens": reranking.get("input_tokens", 0),
+                "rerank_output_tokens": reranking.get("output_tokens", 0),
+                "rerank_estimated_cost_usd": reranking.get("estimated_cost_usd", 0.0),
                 "rerank_turns_used": reranking.get("turns_used", 0),
                 "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
                 "action": "drop",
@@ -377,27 +504,38 @@ def mentions_to_reranked_dataframe(
                 "guardrail_reason": guardrail_reason,
             }
         elif action == "modify_span":
-            ranked_ids = reranking.get("ranked_concept_ids", original_cand_ids)
             reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
-            modified_span = reranking.get("modified_span", {})
+            try:
+                span_start = int(modified_span.get("new_start", m["start"]))
+                span_end = int(modified_span.get("new_end", m["end"]))
+            except (TypeError, ValueError):
+                span_start = int(m["start"])
+                span_end = int(m["end"])
 
             row = {
                 "note_id": m["note_id"],
-                "start": modified_span.get("new_start", m["start"]),
-                "end": modified_span.get("new_end", m["end"]),
+                "start": span_start,
+                "end": span_end,
                 "mention": modified_span.get("new_mention_text", m["mention"]),
                 "concept_id": reranked_top1,
                 "concept_candidates": "|".join(ranked_ids),
                 "score": m.get("top_score", 0),
                 "original_concept_id": original_top1,
                 "original_concept_candidates": "|".join(original_cand_ids),
+                "original_top1_score": original_top1_score,
+                "original_top2_score": original_top2_score,
+                "original_top1_gap": original_top1_gap,
                 "original_start": m["start"],
                 "original_end": m["end"],
                 "original_mention": m["mention"],
                 "was_reranked": was_reranked,
-                "rerank_changed_top1": changed,
+                "rerank_changed_top1": changed_top1,
+                "rerank_changed_any": changed_any,
                 "rerank_confidence": reranking.get("confidence"),
                 "rerank_reasoning": reranking.get("reasoning"),
+                "rerank_input_tokens": reranking.get("input_tokens", 0),
+                "rerank_output_tokens": reranking.get("output_tokens", 0),
+                "rerank_estimated_cost_usd": reranking.get("estimated_cost_usd", 0.0),
                 "rerank_turns_used": reranking.get("turns_used", 0),
                 "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
                 "action": "modify_span",
@@ -407,7 +545,6 @@ def mentions_to_reranked_dataframe(
             }
         else:
             # Default: rerank
-            ranked_ids = reranking.get("ranked_concept_ids", original_cand_ids)
             reranked_top1 = ranked_ids[0] if ranked_ids else original_top1
 
             row = {
@@ -420,10 +557,17 @@ def mentions_to_reranked_dataframe(
                 "score": m.get("top_score", 0),
                 "original_concept_id": original_top1,
                 "original_concept_candidates": "|".join(original_cand_ids),
+                "original_top1_score": original_top1_score,
+                "original_top2_score": original_top2_score,
+                "original_top1_gap": original_top1_gap,
                 "was_reranked": was_reranked,
-                "rerank_changed_top1": changed,
+                "rerank_changed_top1": changed_top1,
+                "rerank_changed_any": changed_any,
                 "rerank_confidence": reranking.get("confidence"),
                 "rerank_reasoning": reranking.get("reasoning"),
+                "rerank_input_tokens": reranking.get("input_tokens", 0),
+                "rerank_output_tokens": reranking.get("output_tokens", 0),
+                "rerank_estimated_cost_usd": reranking.get("estimated_cost_usd", 0.0),
                 "rerank_turns_used": reranking.get("turns_used", 0),
                 "rerank_tools_called": ",".join(reranking.get("tools_called", [])),
                 "action": "rerank",
@@ -450,6 +594,9 @@ async def rerank_mentions(
     checkpoint_path: Optional[Path] = None,
     allow_drop_action: bool = True,
     max_original_score_for_top1_change: Optional[float] = None,
+    max_top1_gap_for_change: Optional[float] = None,
+    min_confidence_for_top1_change: Optional[str] = None,
+    apply_non_top1_reorders: bool = True,
 ) -> list[dict]:
     """Rerank mentions using the LLM agent.
 
@@ -468,6 +615,8 @@ async def rerank_mentions(
     print(f"Max tokens: {config.max_tokens}")
     print(f"Thinking budget: {config.thinking_budget or 'disabled'}")
     print(f"Top-K: {config.top_k}")
+    print(f"Context window (chars/side): {config.context_window_chars}")
+    print(f"System prompt cap (chars): {config.system_prompt_max_chars}")
     print(f"Concurrency: {config.concurrency}")
 
     if not to_rerank:
@@ -565,6 +714,9 @@ async def rerank_mentions(
                 mentions,
                 allow_drop_action=allow_drop_action,
                 max_original_score_for_top1_change=max_original_score_for_top1_change,
+                max_top1_gap_for_change=max_top1_gap_for_change,
+                min_confidence_for_top1_change=min_confidence_for_top1_change,
+                apply_non_top1_reorders=apply_non_top1_reorders,
             )
             checkpoint_df.to_csv(checkpoint_path, index=False)
             print(
@@ -598,7 +750,7 @@ def main() -> None:
     # Agent settings
     parser.add_argument(
         "--backend", "-b", type=str, default="claude_code_sdk",
-        choices=["claude_code_sdk", "anthropic", "ollama", "nvidia", "openai"],
+        choices=["claude_code_sdk", "anthropic", "ollama", "nvidia", "openai", "gemini"],
         help="LLM backend (default: claude_code_sdk - uses local Claude Code subscription)",
     )
     parser.add_argument(
@@ -606,6 +758,18 @@ def main() -> None:
         help="Model name override (otherwise backend-specific default is used)",
     )
     parser.add_argument("--top-k", type=int, default=5, help="Candidates per mention (default: 5)")
+    parser.add_argument(
+        "--context-window-chars",
+        type=int,
+        default=120,
+        help="Characters of left/right context around mention (default: 120).",
+    )
+    parser.add_argument(
+        "--system-prompt-max-chars",
+        type=int,
+        default=20000,
+        help="Maximum system prompt size in characters (default: 20000).",
+    )
     parser.add_argument("--concurrency", type=int, default=5, help="Parallel API calls (default: 5)")
     parser.add_argument("--max-tokens", type=int, default=4096, help="Max output tokens (default: 4096)")
     parser.add_argument("--thinking-budget", type=int, default=0,
@@ -638,6 +802,26 @@ def main() -> None:
         default=0.986,
         help="Only keep top-1 changes when original top score is <= this threshold. Use a negative value to disable.",
     )
+    parser.add_argument(
+        "--max-top1-gap-for-change",
+        type=float,
+        default=-1.0,
+        help=(
+            "Only keep top-1 changes when (original top1 score - top2 score) is <= this threshold. "
+            "Use a negative value to disable."
+        ),
+    )
+    parser.add_argument(
+        "--min-confidence-for-top1-change",
+        default="high",
+        choices=["low", "medium", "high"],
+        help="Only keep top-1 changes at or above this confidence level.",
+    )
+    parser.add_argument(
+        "--apply-non-top1-reorders",
+        action="store_true",
+        help="Allow candidate reorder changes when top-1 is unchanged (default: disabled).",
+    )
 
     args = parser.parse_args()
 
@@ -658,12 +842,17 @@ def main() -> None:
     if args.backend == "openai" and not os.environ.get("OPENAI_API_KEY"):
         print("ERROR: OPENAI_API_KEY environment variable not set", file=sys.stderr)
         sys.exit(1)
+    if args.backend == "gemini" and not os.environ.get("GEMINI_API_KEY"):
+        print("ERROR: GEMINI_API_KEY environment variable not set", file=sys.stderr)
+        sys.exit(1)
 
     # Build config
     config = RerankerConfig(
         model=args.model,
         backend=args.backend,
         top_k=args.top_k,
+        context_window_chars=args.context_window_chars,
+        system_prompt_max_chars=args.system_prompt_max_chars,
         concurrency=args.concurrency,
         max_tokens=args.max_tokens,
         thinking_budget=args.thinking_budget,
@@ -691,7 +880,10 @@ def main() -> None:
         "Guardrails: "
         f"allow_drop_action={args.allow_drop_action}, "
         "max_original_score_for_top1_change="
-        f"{None if args.max_original_score_for_top1_change < 0 else args.max_original_score_for_top1_change}"
+        f"{None if args.max_original_score_for_top1_change < 0 else args.max_original_score_for_top1_change}, "
+        f"max_top1_gap_for_change={None if args.max_top1_gap_for_change < 0 else args.max_top1_gap_for_change}, "
+        f"min_confidence_for_top1_change={args.min_confidence_for_top1_change}, "
+        f"apply_non_top1_reorders={args.apply_non_top1_reorders}"
     )
 
     # Load data
@@ -734,6 +926,12 @@ def main() -> None:
                 None if args.max_original_score_for_top1_change < 0
                 else args.max_original_score_for_top1_change
             ),
+            max_top1_gap_for_change=(
+                None if args.max_top1_gap_for_change < 0
+                else args.max_top1_gap_for_change
+            ),
+            min_confidence_for_top1_change=args.min_confidence_for_top1_change,
+            apply_non_top1_reorders=args.apply_non_top1_reorders,
         )
     )
 
@@ -745,6 +943,12 @@ def main() -> None:
             None if args.max_original_score_for_top1_change < 0
             else args.max_original_score_for_top1_change
         ),
+        max_top1_gap_for_change=(
+            None if args.max_top1_gap_for_change < 0
+            else args.max_top1_gap_for_change
+        ),
+        min_confidence_for_top1_change=args.min_confidence_for_top1_change,
+        apply_non_top1_reorders=args.apply_non_top1_reorders,
     )
 
     if args.batch_size is not None:

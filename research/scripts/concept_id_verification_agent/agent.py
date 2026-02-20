@@ -8,6 +8,8 @@ Supports multiple backends:
 - Anthropic Claude (default)
 - Ollama (local models like Qwen, Llama, etc.)
 - NVIDIA NIM (cloud API for Kimi K2.5, etc.)
+- OpenAI (GPT models)
+- Gemini (Google models via OpenAI-compatible endpoint)
 
 Verification Modes:
 - BINARY: For close-score cases (gap <= threshold) - choose between top 2 concepts
@@ -34,9 +36,11 @@ DEFAULT_MODEL = "claude-sonnet-4-20250514"
 DEFAULT_OLLAMA_MODEL = "qwen2.5:32b-instruct-q4_K_M"
 DEFAULT_NVIDIA_MODEL = "moonshotai/kimi-k2.5"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 OLLAMA_BASE_URL = "http://localhost:11434"
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 OPENAI_BASE_URL = "https://api.openai.com/v1"
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 MAX_TURNS = 10  # Maximum agent turns to prevent infinite loops
 DEFAULT_TOPK = 5  # Default number of candidates to consider
 
@@ -317,6 +321,7 @@ class AnthropicBackend(LLMBackend):
         self.max_tokens = max_tokens
         self.thinking_budget = thinking_budget
         self.client = anthropic.AsyncAnthropic(api_key=api_key)
+        self.last_usage: Optional[dict[str, int]] = None
 
     async def chat(
         self,
@@ -340,6 +345,17 @@ class AnthropicBackend(LLMBackend):
             }
 
         response = await self.client.messages.create(**kwargs)
+        usage = getattr(response, "usage", None)
+        self.last_usage = {
+            "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+            "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+            "cache_creation_input_tokens": int(
+                getattr(usage, "cache_creation_input_tokens", 0) or 0
+            ),
+            "cache_read_input_tokens": int(
+                getattr(usage, "cache_read_input_tokens", 0) or 0
+            ),
+        }
 
         # Convert to common format
         content_blocks = []
@@ -616,6 +632,7 @@ class OpenAIBackend(LLMBackend):
                 "or get one from https://platform.openai.com"
             )
         self._client = None
+        self.last_usage: Optional[dict[str, int]] = None
 
     @property
     def client(self):
@@ -700,6 +717,46 @@ class OpenAIBackend(LLMBackend):
             tool_choice="auto",
             max_tokens=2048
         )
+        usage = getattr(response, "usage", None)
+
+        # OpenAI/Gemini OpenAI-compatible responses may expose usage fields with
+        # slightly different names; normalize to a common shape.
+        if isinstance(usage, dict):
+            usage_map = usage
+        else:
+            usage_map = {
+                "input_tokens": getattr(usage, "input_tokens", None),
+                "output_tokens": getattr(usage, "output_tokens", None),
+                "prompt_tokens": getattr(usage, "prompt_tokens", None),
+                "completion_tokens": getattr(usage, "completion_tokens", None),
+                "prompt_token_count": getattr(usage, "prompt_token_count", None),
+                "candidates_token_count": getattr(usage, "candidates_token_count", None),
+                "cache_creation_input_tokens": getattr(usage, "cache_creation_input_tokens", 0),
+                "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", 0),
+            }
+
+        input_tokens = (
+            usage_map.get("input_tokens")
+            or usage_map.get("prompt_tokens")
+            or usage_map.get("prompt_token_count")
+            or 0
+        )
+        output_tokens = (
+            usage_map.get("output_tokens")
+            or usage_map.get("completion_tokens")
+            or usage_map.get("candidates_token_count")
+            or 0
+        )
+        self.last_usage = {
+            "input_tokens": int(input_tokens or 0),
+            "output_tokens": int(output_tokens or 0),
+            "cache_creation_input_tokens": int(
+                usage_map.get("cache_creation_input_tokens", 0) or 0
+            ),
+            "cache_read_input_tokens": int(
+                usage_map.get("cache_read_input_tokens", 0) or 0
+            ),
+        }
 
         # Convert response to common format
         choice = response.choices[0]
@@ -726,6 +783,30 @@ class OpenAIBackend(LLMBackend):
         return stop_reason, content_blocks
 
 
+class GeminiBackend(OpenAIBackend):
+    """Gemini backend using Google's OpenAI-compatible chat endpoint."""
+
+    def __init__(self, model: str, api_key: Optional[str] = None):
+        self.model = model
+        self.api_key = api_key or os.environ.get("GEMINI_API_KEY")
+        if not self.api_key:
+            raise ValueError(
+                "Gemini API key required. Set GEMINI_API_KEY environment variable "
+                "or create one at https://aistudio.google.com"
+            )
+        self._client = None
+
+    @property
+    def client(self):
+        if self._client is None:
+            import openai
+            self._client = openai.AsyncOpenAI(
+                base_url=GEMINI_OPENAI_BASE_URL,
+                api_key=self.api_key,
+            )
+        return self._client
+
+
 # ============================================================================
 # VERIFICATION AGENT
 # ============================================================================
@@ -734,7 +815,7 @@ class VerificationAgent:
     """
     LLM-based agent for verifying SNOMED concept assignments.
 
-    Supports multiple backends: Anthropic Claude and Ollama (local models).
+    Supports multiple backends: Anthropic, Ollama, NVIDIA, OpenAI, and Gemini.
     """
 
     def __init__(
@@ -750,9 +831,9 @@ class VerificationAgent:
 
         Args:
             model: Model to use (defaults based on backend)
-            backend: "anthropic", "ollama", or "nvidia"
+            backend: "anthropic", "ollama", "nvidia", "openai", or "gemini"
             max_turns: Maximum agent turns
-            api_key: API key (for Anthropic or NVIDIA)
+            api_key: API key (for Anthropic/NVIDIA/OpenAI/Gemini)
             ollama_base_url: Ollama server URL
         """
         self.backend_name = backend
@@ -767,6 +848,8 @@ class VerificationAgent:
                 model = DEFAULT_NVIDIA_MODEL
             elif backend == "openai":
                 model = DEFAULT_OPENAI_MODEL
+            elif backend == "gemini":
+                model = DEFAULT_GEMINI_MODEL
             else:
                 model = DEFAULT_MODEL
 
@@ -781,8 +864,13 @@ class VerificationAgent:
             self.backend = NVIDIABackend(model=model, api_key=api_key)
         elif backend == "openai":
             self.backend = OpenAIBackend(model=model, api_key=api_key)
+        elif backend == "gemini":
+            self.backend = GeminiBackend(model=model, api_key=api_key)
         else:
-            raise ValueError(f"Unknown backend: {backend}. Use 'anthropic', 'ollama', 'nvidia', or 'openai'")
+            raise ValueError(
+                f"Unknown backend: {backend}. "
+                "Use 'anthropic', 'ollama', 'nvidia', 'openai', or 'gemini'"
+            )
 
     def verify_sync(self, input_data: VerificationInput) -> VerificationResult:
         """Synchronous verification (for simple use cases)."""
@@ -997,7 +1085,7 @@ async def verify_single(
         entity_type: Entity type (e.g., "Clinical finding")
         note_id: Note identifier
         model: Model to use (defaults based on backend)
-        backend: "anthropic" or "ollama"
+        backend: "anthropic", "ollama", "nvidia", "openai", or "gemini"
         mode: VerificationMode (BINARY or TOPK)
 
     Returns:

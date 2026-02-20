@@ -11,6 +11,7 @@ All commands below are run from the repository root.
 - One backend configured:
   - `claude_code_sdk` (default in `run_reranking.py`, no API key)
   - `anthropic` (`ANTHROPIC_API_KEY`)
+  - `gemini` (`GEMINI_API_KEY`)
   - `openai` (`OPENAI_API_KEY`)
   - `nvidia` (`NVIDIA_API_KEY`)
   - `ollama` (local server)
@@ -26,6 +27,8 @@ uv pip install -r requirements.txt
 ## Architecture
 
 **Tool-free enriched prompt design**: All candidate data (FSNs, synonyms, definitions, parent concepts, defining relationships) is embedded directly in the prompt from the Stage 2 enriched CSV. The agent has a single tool (`submit_reranking`) and completes in 1 API call per mention, dramatically reducing latency compared to multi-turn tool-use agents.
+
+Only a local context window around the mention is sent to the model (left/right snippets), not the full note body. The system prompt is also capped for cost control.
 
 ```
 Enriched Stage 2 CSV
@@ -69,8 +72,10 @@ agentic_reranker/
 ├── prompts.py               # Prompt template loader
 ├── prompts/                 # Prompt templates (system/user/tuning)
 ├── run_reranking.py         # CLI entry point (batch + interactive modes)
-├── run_experiment.py        # Experiment runner with evaluation (Anthropic API)
-├── run_sdk_experiment.py    # Experiment runner using Claude Agent SDK + Opus + thinking
+├── run_experiment.py        # Unified experiment runner (all backends)
+├── run_sdk_experiment.py    # Compatibility wrapper with SDK-focused defaults
+├── run_experiment_suite.py  # Multi-experiment suite runner from JSON configs
+├── experiment_suites/       # Reusable suite definitions (JSON)
 ├── run_instruction_tuning.py # Extract reranking policies from prediction-vs-gold analysis
 ├── eval_diff.py             # Before vs after evaluation (Recall@K, MRR, per-mention diffs)
 ├── e2e_test.py              # End-to-end test on real data
@@ -87,6 +92,8 @@ agentic_reranker/
 | `backend` | `"anthropic"` | LLM backend |
 | `max_turns` | `10` | Max agent loop turns before fallback to original ordering |
 | `top_k` | `5` | Number of candidates to present |
+| `context_window_chars` | `120` | Left/right context characters per mention in prompt |
+| `system_prompt_max_chars` | `20000` | Hard cap on system prompt length for cost control |
 | `concurrency` | `5` | Parallel API calls for batch reranking |
 | `max_tokens` | `4096` | Max output tokens per API call |
 | `thinking_budget` | `0` | Extended thinking budget (0 = disabled) |
@@ -108,6 +115,7 @@ agentic_reranker/
 | Ollama | `--backend ollama` | None (local) | `qwen2.5:32b-instruct-q4_K_M` |
 | NVIDIA NIM | `--backend nvidia` | `NVIDIA_API_KEY` | `meta/llama-3.3-70b-instruct` |
 | OpenAI | `--backend openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| Gemini | `--backend gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` |
 
 The Claude Agent SDK backend must be run **outside** of Claude Code (nesting is not allowed). It supports extended thinking via `--thinking-budget`.
 
@@ -144,7 +152,9 @@ python research/scripts/agentic_reranker/run_reranking.py \
 # Rerank with Anthropic API
 python research/scripts/agentic_reranker/run_reranking.py \
     --input data/2026-02-16-run-output/merged_dict_gatortron_krissbert_linked_enriched.csv \
-    --backend anthropic --concurrency 10
+    --backend anthropic --concurrency 10 \
+    --context-window-chars 120 \
+    --system-prompt-max-chars 20000
 
 # Rerank first 100 mentions
 python research/scripts/agentic_reranker/run_reranking.py \
@@ -164,12 +174,24 @@ python research/scripts/agentic_reranker/run_reranking.py \
     --prompts-dir research/scripts/agentic_reranker/prompts
 ```
 
-### Experiments with Evaluation
+### Experiments with Evaluation (Unified)
 
 ```bash
 # Run 500-mention experiment with Anthropic API
 python research/scripts/agentic_reranker/run_experiment.py \
     --n 500 --backend anthropic --concurrency 10
+
+# Run with explicit input/gold paths and custom output tag
+python research/scripts/agentic_reranker/run_experiment.py \
+    --input research/results/reranked/test_predictions_enriched_subset.csv \
+    --gold data/test-set-gold-annotations/test_annotations_cleaned.csv \
+    --n 200 --backend anthropic --model claude-sonnet-4-20250514 \
+    --experiment-name sonnet4_200_baseline
+
+# Optional: force a shared baseline predictions file across runs
+python research/scripts/agentic_reranker/run_experiment.py \
+    --n 200 --backend anthropic \
+    --original-predictions research/results/reranked/shared_original_predictions_eval.csv
 
 # Conservative guardrails (recommended)
 # - block drop actions
@@ -182,6 +204,24 @@ python research/scripts/agentic_reranker/run_experiment.py \
 uv run python research/scripts/agentic_reranker/run_sdk_experiment.py \
     --n 50 --model opus --thinking-budget 10000 --concurrency 3
 ```
+
+### Experiment Suites (Agentic)
+
+Use suite configs to run multiple **agentic** experiments with one command:
+
+```bash
+# Preview suite without API calls
+uv run python research/scripts/agentic_reranker/run_experiment_suite.py --dry-run
+
+# Execute suite
+uv run python research/scripts/agentic_reranker/run_experiment_suite.py \
+    --suite research/scripts/agentic_reranker/experiment_suites/agentic_core_suite.json
+```
+
+Outputs:
+- Per-experiment reranked CSV / merged predictions / metrics JSON (same as `run_experiment.py`)
+- Suite-level summary JSON + CSV with comparable deltas and cost
+- Baseline `original_predictions_eval.csv` is reused per input file by default (avoids rebuilding it for every experiment)
 
 ### End-to-End Test
 
@@ -201,6 +241,23 @@ python research/scripts/agentic_reranker/eval_diff.py \
     --gold data/test-set-gold-annotations/test_annotations_cleaned.csv \
     --output diff_report.json
 ```
+
+### Strategy Search (Generalized, 5k+)
+
+Use offline replay to optimize post-rerank guardrails over large sets without extra API spend.
+
+```bash
+uv run python research/scripts/agentic_reranker/search_strategies.py \
+    --original-predictions research/results/reranked/original_predictions_eval.csv \
+    --reranked-only research/results/reranked/exp_5000_offset0_reranked_only.csv \
+    --gold data/test-set-gold-annotations/test_annotations_cleaned.csv \
+    --output-csv research/results/reranked/exp_5000_offset0_strategy_search.csv \
+    --output-json research/results/reranked/exp_5000_offset0_strategy_search.json \
+    --holdout-ratio 0.4 \
+    --seed 42
+```
+
+This searches a grid of strategy parameters and reports train/holdout/full deltas for Recall@1 and MRR.
 
 ### Instruction Tuning (Policy Extraction)
 
@@ -230,7 +287,10 @@ Local cache is enabled by default in the CLI runners (`run_reranking.py`, `run_e
 To improve precision of reranking changes (and avoid expensive bad changes), runners support:
 
 - `--max-original-score-for-top1-change` (default: `0.986`)
+- `--max-top1-gap-for-change` (default: disabled; enable for ambiguity-only flips)
 - `--allow-drop-action` (default: blocked unless explicitly enabled)
+- `--min-confidence-for-top1-change` (default: `high`)
+- `--apply-non-top1-reorders` (default: disabled)
 
 This keeps the original prediction when the embedding model is already very confident.
 
@@ -246,8 +306,10 @@ The reranked output CSV is compatible with `eval_topk.py` and includes:
 | `score` | Original top embedding score |
 | `original_concept_id` | Pre-reranking top-1 |
 | `original_concept_candidates` | Pre-reranking ordering |
+| `original_top1_score`, `original_top2_score`, `original_top1_gap` | Original score diagnostics |
 | `was_reranked` | Whether this mention was reranked |
 | `rerank_changed_top1` | Whether reranking changed the top-1 |
+| `rerank_changed_any` | Whether reranking changed top-1 or span boundaries |
 | `rerank_confidence` | Agent confidence (high/medium/low) |
 | `rerank_reasoning` | Agent reasoning text |
 | `rerank_turns_used` | Number of agent turns |
@@ -259,7 +321,7 @@ The experiment scripts compute:
 
 - **Recall@K** (K=1, 5, 10, 20) and **MRR** via `eval_diff.py`
 - **Precision/Recall/F1@1** via `run_experiment.py`
-- **Macro IoU**, **Linking Accuracy**, **Combined Metrics** (TP_full, span_match_wrong_concept) via `run_sdk_experiment.py` using `report_utils.py`
+- **Macro IoU**, **Linking Accuracy**, **Combined Metrics** (TP_full, span_match_wrong_concept) via `run_experiment.py` using `report_utils.py`
 
 ## Tests
 

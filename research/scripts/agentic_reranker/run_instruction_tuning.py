@@ -59,11 +59,13 @@ from concept_id_verification_agent.agent import (
     OllamaBackend,
     NVIDIABackend,
     OpenAIBackend,
+    GeminiBackend,
     extract_context,
     DEFAULT_MODEL,
     DEFAULT_OLLAMA_MODEL,
     DEFAULT_NVIDIA_MODEL,
     DEFAULT_OPENAI_MODEL,
+    DEFAULT_GEMINI_MODEL,
 )
 from agentic_reranker.agent import format_enriched_candidates
 from agentic_reranker.local_cache import LocalJsonCache, hash_key
@@ -479,10 +481,13 @@ async def run_instruction_tuning(
     elif backend_name == "openai":
         resolved_model = model or DEFAULT_OPENAI_MODEL
         backend = OpenAIBackend(model=resolved_model)
+    elif backend_name == "gemini":
+        resolved_model = model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+        backend = GeminiBackend(model=resolved_model)
     else:
         raise ValueError(
             f"Unknown backend: {backend_name}. "
-            "Use anthropic, ollama, nvidia, or openai."
+            "Use anthropic, ollama, nvidia, openai, or gemini."
         )
 
     print(f"  Using model: {resolved_model}")
@@ -580,7 +585,7 @@ def main():
     parser.add_argument("--n", type=int, default=200, help="Number of predictions to sample")
     parser.add_argument(
         "--backend", default="anthropic",
-        choices=["anthropic", "ollama", "nvidia", "openai"],
+        choices=["anthropic", "ollama", "nvidia", "openai", "gemini"],
     )
     parser.add_argument("--model", default=None, help="Model name")
     parser.add_argument("--concurrency", type=int, default=10)

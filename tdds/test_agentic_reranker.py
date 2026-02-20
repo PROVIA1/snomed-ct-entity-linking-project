@@ -41,6 +41,8 @@ class TestRerankerConfig:
         assert config.backend == "anthropic"
         assert config.max_turns == 10
         assert config.top_k == 5
+        assert config.context_window_chars == 120
+        assert config.system_prompt_max_chars == 20000
         assert config.concurrency == 5
         assert config.guidelines_dir is None
         assert config.output_dir is None
@@ -54,6 +56,8 @@ class TestRerankerConfig:
             backend="openai",
             max_turns=20,
             top_k=10,
+            context_window_chars=24,
+            system_prompt_max_chars=15000,
             concurrency=3,
             autosave_interval=50,
         )
@@ -61,6 +65,8 @@ class TestRerankerConfig:
         assert config.backend == "openai"
         assert config.max_turns == 20
         assert config.top_k == 10
+        assert config.context_window_chars == 24
+        assert config.system_prompt_max_chars == 15000
         assert config.concurrency == 3
         assert config.autosave_interval == 50
 
@@ -69,6 +75,13 @@ class TestRerankerConfig:
 
         config = RerankerConfig(guidelines_dir=tmp_path)
         assert config.guidelines_dir == tmp_path
+
+    def test_resolve_model_uses_gemini_env_var(self, monkeypatch):
+        from agentic_reranker.config import RerankerConfig
+
+        monkeypatch.setenv("GEMINI_MODEL", "gemini-test-model")
+        config = RerankerConfig(backend="gemini")
+        assert config.resolve_model("gemini-default") == "gemini-test-model"
 
 
 # ============================================================================
@@ -329,6 +342,21 @@ class TestInputValidation:
             note_id="n1", note_text="text with test in it", start=10, end=14,
         )
         _validate_input(inp)  # Should not raise
+
+    def test_context_only_input_passes(self):
+        from agentic_reranker.agent import _validate_input, RerankingInput
+
+        inp = RerankingInput(
+            mention="test",
+            candidates=[{"concept_id": "123", "fsn": "Test (finding)", "score": 0.9}],
+            note_id="n1",
+            note_text="",
+            start=10,
+            end=14,
+            left_context="text with",
+            right_context="in it",
+        )
+        _validate_input(inp)  # Should not raise when explicit context is provided
 
 
 # ============================================================================
@@ -655,10 +683,14 @@ class TestOutputFormat:
         assert "original_concept_candidates" in df.columns
         assert "was_reranked" in df.columns
         assert "rerank_changed_top1" in df.columns
+        assert "rerank_changed_any" in df.columns
         assert "rerank_confidence" in df.columns
         assert "rerank_reasoning" in df.columns
         assert "rerank_turns_used" in df.columns
         assert "rerank_tools_called" in df.columns
+        assert "original_top1_score" in df.columns
+        assert "original_top2_score" in df.columns
+        assert "original_top1_gap" in df.columns
 
     def test_reranked_top1_is_concept_id(self):
         from agentic_reranker.run_reranking import mentions_to_reranked_dataframe
@@ -748,6 +780,104 @@ class TestOutputFormat:
         cands = parse_candidates(row)
 
         assert cands == ["222", "111", "333"]
+
+    def test_gap_guardrail_blocks_top1_change(self):
+        from agentic_reranker.run_reranking import mentions_to_reranked_dataframe
+
+        mentions = [
+            {
+                "note_id": "n1",
+                "start": 0,
+                "end": 4,
+                "mention": "test",
+                "top_score": 0.99,
+                "candidates": [
+                    {"concept_id": "A", "score": 0.99},
+                    {"concept_id": "B", "score": 0.90},
+                ],
+                "reranking": {
+                    "action": "rerank",
+                    "ranked_concept_ids": ["B", "A"],
+                    "changed": True,
+                    "confidence": "high",
+                    "reasoning": "test",
+                },
+            }
+        ]
+
+        df = mentions_to_reranked_dataframe(
+            mentions,
+            max_top1_gap_for_change=0.05,
+        )
+        assert df.iloc[0]["concept_id"] == "A"
+        assert df.iloc[0]["rerank_changed_top1"] == False
+        assert str(df.iloc[0]["guardrail_reason"]).startswith("gap_gate:")
+
+    def test_modify_span_same_top1_tracks_any_change_not_top1_change(self):
+        from agentic_reranker.run_reranking import mentions_to_reranked_dataframe
+
+        mentions = [
+            {
+                "note_id": "n1",
+                "start": 10,
+                "end": 14,
+                "mention": "ches",
+                "top_score": 0.8,
+                "candidates": [
+                    {"concept_id": "100", "score": 0.8},
+                    {"concept_id": "200", "score": 0.79},
+                ],
+                "reranking": {
+                    "action": "modify_span",
+                    "ranked_concept_ids": ["100", "200"],
+                    "changed": True,
+                    "confidence": "high",
+                    "reasoning": "fix boundary",
+                    "modified_span": {
+                        "new_start": 10,
+                        "new_end": 20,
+                        "new_mention_text": "chest pain",
+                    },
+                },
+            }
+        ]
+
+        df = mentions_to_reranked_dataframe(mentions)
+        assert df.iloc[0]["action"] == "modify_span"
+        assert df.iloc[0]["rerank_changed_top1"] == False
+        assert df.iloc[0]["rerank_changed_any"] == True
+
+    def test_invalid_modify_span_payload_is_guardrailed(self):
+        from agentic_reranker.run_reranking import mentions_to_reranked_dataframe
+
+        mentions = [
+            {
+                "note_id": "n1",
+                "start": 10,
+                "end": 14,
+                "mention": "ches",
+                "top_score": 0.8,
+                "candidates": [
+                    {"concept_id": "100", "score": 0.8},
+                    {"concept_id": "200", "score": 0.79},
+                ],
+                "reranking": {
+                    "action": "modify_span",
+                    "ranked_concept_ids": ["100", "200"],
+                    "changed": True,
+                    "confidence": "high",
+                    "reasoning": "fix boundary",
+                    "modified_span": "bad-payload",
+                },
+            }
+        ]
+
+        df = mentions_to_reranked_dataframe(mentions)
+        assert df.iloc[0]["action"] == "rerank"
+        assert df.iloc[0]["start"] == 10
+        assert df.iloc[0]["end"] == 14
+        assert df.iloc[0]["guardrail_applied"] == True
+        assert df.iloc[0]["guardrail_reason"] == "invalid_modify_span_payload"
 
 
 # ============================================================================
@@ -921,6 +1051,12 @@ class TestSystemPrompt:
         prompt = build_system_prompt()
         assert "drop" in prompt.lower()
         assert "modify_span" in prompt.lower() or "modify span" in prompt.lower()
+
+    def test_system_prompt_capped_to_max_chars(self):
+        from agentic_reranker.agent import build_system_prompt
+
+        prompt = build_system_prompt(max_chars=20000)
+        assert len(prompt) <= 20000
 
 
 # ============================================================================
@@ -1127,8 +1263,8 @@ class TestModifySpan:
                             "confidence": "high",
                             "reasoning": "Span was truncated",
                             "modified_span": {
-                                "new_start": 25,
-                                "new_end": 35,
+                                "new_start": 22,
+                                "new_end": 32,
                                 "new_mention_text": "chest pain",
                             },
                         },
@@ -1142,10 +1278,84 @@ class TestModifySpan:
 
         assert result.action == "modify_span"
         assert result.modified_span is not None
-        assert result.modified_span["new_start"] == 25
-        assert result.modified_span["new_end"] == 35
+        assert result.modified_span["new_start"] == 22
+        assert result.modified_span["new_end"] == 32
         assert result.modified_span["new_mention_text"] == "chest pain"
         assert result.ranked_concept_ids == ["100", "200", "300"]
+
+    @pytest.mark.asyncio
+    async def test_agent_handles_malformed_modified_span_payload(self):
+        from agentic_reranker.agent import RerankingAgent
+        from agentic_reranker.config import RerankerConfig
+
+        config = RerankerConfig(backend="anthropic")
+        agent = RerankingAgent(config=config)
+
+        agent.backend = _make_mock_backend([
+            (
+                "tool_use",
+                [
+                    {
+                        "type": "tool_use",
+                        "id": "call_1",
+                        "name": "submit_reranking",
+                        "input": {
+                            "action": "modify_span",
+                            "ranked_concept_ids": ["100", "200", "300"],
+                            "confidence": "medium",
+                            "reasoning": "Span payload malformed",
+                            "modified_span": "new_start=25,new_end=35",
+                        },
+                    },
+                ],
+            )
+        ])
+
+        input_data = _make_reranking_input()
+        result = await agent.rerank(input_data)
+
+        assert result.action == "modify_span"
+        assert result.modified_span is None
+        assert result.ranked_concept_ids == ["100", "200", "300"]
+
+    @pytest.mark.asyncio
+    async def test_agent_drops_modified_span_when_text_mismatches_note(self):
+        from agentic_reranker.agent import RerankingAgent
+        from agentic_reranker.config import RerankerConfig
+
+        config = RerankerConfig(backend="anthropic")
+        agent = RerankingAgent(config=config)
+
+        agent.backend = _make_mock_backend([
+            (
+                "tool_use",
+                [
+                    {
+                        "type": "tool_use",
+                        "id": "call_1",
+                        "name": "submit_reranking",
+                        "input": {
+                            "action": "modify_span",
+                            "ranked_concept_ids": ["100", "200", "300"],
+                            "confidence": "high",
+                            "reasoning": "Span was corrected",
+                            "modified_span": {
+                                "new_start": 25,
+                                "new_end": 35,
+                                "new_mention_text": "not the note text",
+                            },
+                        },
+                    },
+                ],
+            )
+        ])
+
+        input_data = _make_reranking_input()
+        result = await agent.rerank(input_data)
+
+        assert result.action == "modify_span"
+        assert result.modified_span is None
+        assert result.changed is False
 
     def test_modify_span_handler_requires_fields(self):
         from agentic_reranker.tools import RerankingToolHandlers
@@ -1535,3 +1745,75 @@ class TestEvalDiffDropClassification:
         result = classify_span_modifications(after, gold)
         assert result["correct_mods"] == 1  # new span matches gold
         assert result["incorrect_mods"] == 0
+
+
+# ============================================================================
+# 17. EXPERIMENT FRAMEWORK UNIFICATION TESTS
+# ============================================================================
+
+
+class TestUnifiedExperimentFramework:
+    def test_slugify_experiment_name(self):
+        from agentic_reranker.run_experiment import _slugify_experiment_name
+
+        assert _slugify_experiment_name("sonnet4 baseline") == "sonnet4_baseline"
+        assert _slugify_experiment_name("A/B:trial#1") == "A_B_trial_1"
+        assert _slugify_experiment_name("___") == "experiment"
+
+    def test_resolve_original_pred_path_is_stable(self, tmp_path):
+        from agentic_reranker.run_experiment import _resolve_original_pred_path
+
+        input_path = tmp_path / "predictions.csv"
+        results_dir = tmp_path / "results"
+
+        path1 = _resolve_original_pred_path(input_path, results_dir)
+        path2 = _resolve_original_pred_path(input_path, results_dir)
+        assert path1 == path2
+        assert path1.name.endswith("_original_predictions_eval.csv")
+
+    def test_build_experiment_kwargs_merges_defaults_and_paths(self):
+        from agentic_reranker.run_experiment_suite import _build_experiment_kwargs
+
+        defaults = {
+            "input_path": "research/results/reranked/test_predictions_enriched_subset.csv",
+            "gold_path": "data/test-set-gold-annotations/test_annotations_cleaned.csv",
+            "original_pred_path": "research/results/reranked/shared_original_predictions_eval.csv",
+            "backend": "anthropic",
+            "model": "claude-sonnet-4-20250514",
+            "n": 200,
+        }
+        experiment = {
+            "name": "my run",
+            "n": 50,
+            "offset": 25,
+            "unexpected_field": "ignored",
+        }
+
+        name, kwargs = _build_experiment_kwargs(defaults, experiment, index=1)
+        assert name == "my run"
+        assert kwargs["n"] == 50  # experiment override
+        assert kwargs["offset"] == 25
+        assert kwargs["backend"] == "anthropic"
+        assert kwargs["model"] == "claude-sonnet-4-20250514"
+        assert kwargs["experiment_name"] == "my_run"
+        assert isinstance(kwargs["input_path"], Path)
+        assert isinstance(kwargs["gold_path"], Path)
+        assert isinstance(kwargs["original_pred_path"], Path)
+        assert "unexpected_field" not in kwargs
+
+    def test_load_suite_requires_experiments_list(self, tmp_path):
+        from agentic_reranker.run_experiment_suite import _load_suite
+
+        bad = tmp_path / "bad_suite.json"
+        bad.write_text(json.dumps({"name": "bad"}), encoding="utf-8")
+        with pytest.raises(ValueError, match="experiments"):
+            _load_suite(bad)
+
+        good = tmp_path / "good_suite.json"
+        good.write_text(
+            json.dumps({"name": "ok", "experiments": [{"name": "e1"}]}),
+            encoding="utf-8",
+        )
+        loaded = _load_suite(good)
+        assert loaded["name"] == "ok"
+        assert isinstance(loaded["experiments"], list)
